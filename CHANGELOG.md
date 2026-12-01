@@ -18,8 +18,10 @@ The conductor wakes an open but idle Project Manager session (Claude Code).
 - Only the harness's own records report a limit: the `StopFailure` hook input
   with `error: rate_limit`, the transcript's API-error entry (recognised by its
   fields, read for its structured reset time) and the harness's notification
-  of an agent that failed on the limit, in its fixed form. Assistant text,
-  prompts, tool inputs and tool results are never read for one. A reset more
+  of an agent that failed on the limit, in its fixed form, read only from an
+  entry the harness marks with `origin.kind: task-notification`. Assistant
+  text, prompts (typed, pasted or queued), the queue's own records, tool
+  inputs and tool results are never read for one. A reset more
   than five minutes past or eight days ahead is rejected and does not silence
   the backstop; the status-line usage reading only fills in a missing time for
   a limit the harness already reported.
@@ -28,18 +30,26 @@ The conductor wakes an open but idle Project Manager session (Claude Code).
   a cap of four per idle period, never while a turn runs, a dialog waits, the
   input holds typed text or nothing is In progress.
 - The text is typed by zellij pane id, so focus and the current tab never
-  change, and only after the pane shows an empty input prompt. After the paste
-  the pane is read again and Enter is pressed only if the input box holds
-  exactly the pasted text with no dialog, menu or running turn; otherwise no
-  key is sent and the log says `screen changed after paste`. The text is the
-  plugin's constant or one settings line, restricted to plain prose
-  characters, one line, with no control characters and no `!` or `/` at the
-  start, and is never built from board or issue content.
+  change, and only when the pane passes a layout test that fails closed:
+  exactly one input box, empty, last on the screen with at most four status
+  lines below it, and no numbered choices or other known dialog marker in it
+  or in the last 40 lines outside it. After the paste the pane is read again
+  and Enter is pressed only if the same test passes and the box holds exactly
+  the pasted text; otherwise no key is sent and the log says `screen changed
+  after paste`. Two windows of one zellij call each remain (before the paste,
+  and before Enter); the guide describes both. The screen layout is not a
+  documented contract, so a harness update can make the wake refuse to type.
+  The text is the plugin's constant or one settings line, restricted to plain
+  prose characters, one line, with no control characters and no `!` or `/` at
+  the start, at most 600 characters in all (a longer line is refused and the
+  default is typed, so a paste the harness would show as a placeholder is
+  never left in the box), and is never built from board or issue content.
 - A record whose harness process the hooks could not find is never typed
   into. The wake's records, hold, log and locks are owner-only.
 - `squad.sh hold "<reason>" [--until <time>]` and `squad.sh release` set and
   clear a hold, which stops starting, scheduling and waking and cancels
-  pending one-shots; `squad.sh settings` shows it. An empty hand-made hold
+  pending one-shots; `squad.sh settings` shows it, and `release` also removes
+  a hold that is a dangling link. An empty hand-made hold
   file still holds, and an unreadable or malformed one counts as in force.
   `conductor_wake: off` cancels pending one-shots too.
 - Every conductor run logs exactly one line, including the new `timer` and

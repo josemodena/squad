@@ -83,7 +83,14 @@ DEFAULT_MESSAGE = (
 # rather than the harness, a character such as ; | & $ ` < > would mean
 # something to it, so the text is limited to plain prose punctuation.
 SAFE_TEXT = re.compile(r"[A-Za-z0-9 .,:'\"()?!/_-]+")
-MAX_MESSAGE = 1200
+# The whole typed text (the marker and the message) is capped. The harness
+# shows a long paste as a placeholder instead of its text; the screen check
+# then never sees the text in the box, so such a message could never be
+# submitted and would be left in the box on every wake. The threshold is the
+# harness's and not documented; it is commonly given as 800 characters, which
+# has not been checked against every release. 600 keeps a quarter of that in
+# hand and still leaves 140 characters over the default text (460).
+MAX_MESSAGE = 600
 
 DEFAULT_AFTER_MINUTES = (15, 30, 60, 120)
 WAKE_STATUSES = ('In progress',)
@@ -217,13 +224,26 @@ def wake_message(config):
         return None, 'the wake message in the settings starts with "!" or "/", which the harness reads as a command'
     text = MARKER + ' ' + (custom or DEFAULT_MESSAGE)
     if len(text) > MAX_MESSAGE:
-        return None, 'the wake message in the settings is longer than %d characters' % MAX_MESSAGE
+        # Too long to be pasted as text (see MAX_MESSAGE): the default is
+        # typed instead, and message_note() puts the reason on the log line.
+        return MARKER + ' ' + DEFAULT_MESSAGE, ''
     if re.search(r'(?:^|[\r\n])\s*[!/]', text):
         return None, 'the wake message has "!" or "/" at the start of a line'
     if not SAFE_TEXT.fullmatch(text):
         return None, ('the wake message in the settings holds a character outside plain prose '
                       '(letters, digits, spaces and . , : \' " ( ) ? ! / _ -)')
     return text, ''
+
+
+def message_note(config):
+    """'' or, when the settings' message is over the cap, why the default is used."""
+    raw = str(config.get('conductor_wake_message', ''))
+    length = len(MARKER + ' ' + raw.strip())
+    if raw.strip() and length > MAX_MESSAGE:
+        return ('the wake message in the settings is refused: with the fixed first sentence it is %d characters, '
+                'over the cap of %d (a longer paste is shown as a placeholder and could never be submitted), '
+                'so the default message is used' % (length, MAX_MESSAGE))
+    return ''
 
 
 def stamp(seconds):
@@ -520,28 +540,44 @@ def harness_api_error(entry):
             and isinstance(entry.get('message'), dict) and entry['message'].get('model') == '<synthetic>')
 
 
+def origin_kind(value):
+    return value.get('kind') if isinstance(value, dict) else None
+
+
 def harness_notification(entry):
     """The text of the harness's own task notification, or None.
 
-    Recognised by record type: a user entry whose origin the harness marked
-    task-notification, the queued-command attachment of one, or the queue's
-    enqueue operation. A prompt a person typed carries no such origin.
+    Recognised only by fields the harness sets from where the text came from,
+    never by the text itself:
+
+      a "user" entry whose origin.kind is "task-notification", with string
+      content (a prompt a person types or pastes is written with origin.kind
+      "human", or with no origin; a tool result is a "user" entry whose
+      content is a list, with no origin);
+      an "attachment" entry of type "queued_command" whose commandMode and
+      origin.kind are both "task-notification" (the harness's record of a
+      notification that arrived during a running turn; a prompt a person
+      queues then is written with commandMode "prompt" and origin.kind
+      "human").
+
+    The queue's own "queue-operation" records are never read: the harness
+    writes a prompt a person queues during a running turn as exactly such a
+    record, with no field saying where its text came from.
     """
     if not isinstance(entry, dict):
         return None
     kind = entry.get('type')
-    if kind == 'user' and (entry.get('origin') or {}).get('kind') == 'task-notification':
-        content = (entry.get('message') or {}).get('content')
+    if kind == 'user' and origin_kind(entry.get('origin')) == 'task-notification':
+        message = entry.get('message')
+        content = message.get('content') if isinstance(message, dict) else None
         return content if isinstance(content, str) else None
     if kind == 'attachment':
-        attachment = entry.get('attachment') or {}
-        if attachment.get('type') == 'queued_command' and attachment.get('commandMode') == 'task-notification' \
-                and (attachment.get('origin') or {}).get('kind') == 'task-notification':
+        attachment = entry.get('attachment')
+        if isinstance(attachment, dict) and attachment.get('type') == 'queued_command' \
+                and attachment.get('commandMode') == 'task-notification' \
+                and origin_kind(attachment.get('origin')) == 'task-notification':
             prompt = attachment.get('prompt')
             return prompt if isinstance(prompt, str) else None
-    if kind == 'queue-operation' and entry.get('operation') == 'enqueue':
-        content = entry.get('content')
-        return content if isinstance(content, str) and content.startswith('<task-notification>') else None
     return None
 
 
@@ -1028,7 +1064,10 @@ def cmd_hold(args):
 def cmd_release(_args):
     config = load_settings()
     path = hold_path(config)
-    if not path.exists():
+    # lexists, not exists: a hold that is a dangling symbolic link counts as
+    # in force (see hold_in_force), so it must be releasable too. unlink
+    # removes the link itself and never follows it.
+    if not os.path.lexists(path):
         print('No hold is in force.')
         return 0
     path.unlink()
@@ -1112,40 +1151,101 @@ def classify_screen(dump):
     return state, detail
 
 
+# How many lines may follow the input box's closing rule: the harness's mode
+# and shortcut hint, a status line of a few lines. Anything longer is not the
+# idle layout, so it stops the wake.
+MAX_STATUS_LINES = 4
+# How far up from the bottom of the screen a dialog marker is looked for.
+DIALOG_SCAN_LINES = 40
+NUMBERED_CHOICE = re.compile(r'\s*❯?\s*\d+\.\s')
+# Words the harness's dialogs and menus draw. Model output that happens to
+# hold one of them also stops the wake: when in doubt, no key is sent.
+DIALOG_MARKERS = (
+    ('numbered choices', NUMBERED_CHOICE),
+    ('a question', re.compile(r'\bDo you want to\b|\bWould you like to\b', re.I)),
+    ('a menu hint', re.compile(r'\bEsc to (?:cancel|go back|exit|close)\b|\bEnter to (?:confirm|select|continue|submit)'
+                               r'\b|\bPress Enter\b|\bTab to amend\b|↑/↓|\bto navigate\b', re.I)),
+    ('a yes or no prompt', re.compile(r'\((?:y/n|yes/no)\)|\[(?:y/n)\]', re.I)),
+    ('a permission choice', re.compile(r"\bdon't ask again\b|\btell Claude what to do\b", re.I)),
+)
+
+
+def dialog_marker(text):
+    """The name of the first dialog marker the line matches, or None."""
+    for name, pattern in DIALOG_MARKERS:
+        if (pattern.match(text) if pattern is NUMBERED_CHOICE else pattern.search(text)):
+            return name
+    return None
+
+
 def read_screen(dump):
-    """classify_screen, plus the text the input box holds ('' when none)."""
+    """classify_screen, plus the text the input box holds ('' when none).
+
+    The input box counts only in the idle layout, and anything else fails
+    closed as "dialog": exactly one box is visible; it is the last thing on
+    the screen, with at most MAX_STATUS_LINES lines after its closing rule,
+    none of them a rule or a prompt line; no line inside it shows numbered
+    choices; and none of the last DIALOG_SCAN_LINES lines outside it shows a
+    dialog marker. The same test applies before the paste and after it.
+    """
     lines = dump.replace('\r', '').split('\n')
     plain = [visible(line)[0] for line in lines]
     while plain and not plain[-1].strip():
         plain.pop()
     if not plain:
         return 'unknown', 'the pane is blank', ''
-    tail = '\n'.join(plain[-40:])
+    tail = '\n'.join(plain[-DIALOG_SCAN_LINES:])
     if 'esc to interrupt' in tail.lower():
         return 'busy', 'the pane shows a turn running (esc to interrupt)', box_text(lines, plain)
     if re.search(r'Usage limit reached|Continuing automatically at|Continuing shortly', tail):
         return 'limit', 'the pane shows the harness waiting for a usage limit to reset', box_text(lines, plain)
-    box = input_box(plain)
-    if box is None:
+    boxes = input_boxes(plain)
+    if not boxes:
         return 'dialog', 'no empty input prompt is visible: a dialog, a menu or another program may be in front', ''
-    if any(re.match(r'\s*❯?\s*\d+\.\s', plain[j]) for j in range(box[0], box[1])):
-        return 'dialog', 'the prompt area shows numbered choices: a dialog is open', ''
-    typed = typed_in(lines, box)
-    if typed.strip():
-        return 'typed', 'the input prompt already holds typed text', typed
+    if len(boxes) > 1:
+        return 'dialog', ('%d input boxes are visible, so which one is live is not known: a dialog with a text '
+                          'field may be open' % len(boxes)), typed_in(lines, boxes[-1])
+    box = boxes[0]
+    # What the box holds goes with every refusal, for the log line only:
+    # nothing but "typed" or "idle" ever lets a key be sent.
+    shown = typed_in(lines, box)
+    after = plain[box[1] + 1:]
+    if len(after) > MAX_STATUS_LINES:
+        return 'dialog', ('the input box is not the last thing on the screen: %d lines follow it, more than the '
+                          '%d status lines allowed' % (len(after), MAX_STATUS_LINES)), shown
+    if any(is_rule(line) or line.lstrip().startswith('❯') for line in after):
+        return 'dialog', 'a rule or a prompt line follows the input box: the layout is not the idle one', shown
+    if any(NUMBERED_CHOICE.match(plain[j]) for j in range(box[0], box[1])):
+        return 'dialog', 'the prompt area shows numbered choices: a dialog is open', shown
+    for j in range(max(0, len(plain) - DIALOG_SCAN_LINES), len(plain)):
+        if box[0] - 1 <= j <= box[1]:
+            continue
+        marker = dialog_marker(plain[j])
+        if marker:
+            return 'dialog', 'a line outside the input box shows %s: a dialog or menu may be open' % marker, shown
+    if shown.strip():
+        return 'typed', 'the input prompt already holds typed text', shown
     return 'idle', 'an empty input prompt', ''
 
 
-def input_box(plain):
-    """The input box: a rule, a line that starts with the prompt sign, any
-    continuation lines, then another rule. The last such box is the live one.
-    Returns (first line, closing rule) or None."""
-    for index in range(len(plain) - 1, 0, -1):
+def input_boxes(plain):
+    """Every candidate input box: a rule, a line that starts with the prompt
+    sign, any continuation lines, then another rule within 30 lines.
+    Returns a list of (first line, closing rule), top to bottom."""
+    boxes = []
+    for index in range(1, len(plain)):
         if plain[index].lstrip().startswith('❯') and is_rule(plain[index - 1]):
             end = next((j for j in range(index + 1, min(len(plain), index + 30)) if is_rule(plain[j])), None)
             if end is not None:
-                return index, end
-    return None
+                boxes.append((index, end))
+    return boxes
+
+
+def input_box(plain):
+    """The last candidate input box, or None (used only to report what a box
+    holds, never to decide that typing is safe)."""
+    boxes = input_boxes(plain)
+    return boxes[-1] if boxes else None
 
 
 def typed_in(lines, box):
@@ -1209,12 +1309,17 @@ def type_into(session, pane, text):
     """Paste the text, check the pane again, and only then press Enter.
 
     The order is: paste, pause, read the pane, press Enter at once. Enter is
-    pressed only when that read shows the input box holding exactly the
-    pasted text, with no dialog, menu or running turn in front. Otherwise no
-    key at all is sent (not Enter, not anything to clear the box), because
-    keys sent into a screen that is not understood could answer a dialog.
-    The remaining window is the time between that read and the Enter key
-    reaching the pane, one zellij call; see the security note in the guide.
+    pressed only when that read passes the same layout test as the read
+    before the paste (see read_screen) and shows the input box holding
+    exactly the pasted text. Otherwise no key at all is sent (not Enter, not
+    anything to clear the box), because keys sent into a screen that is not
+    understood could answer a dialog.
+
+    Two windows remain. A dialog that opens between the first read and the
+    paste receives the pasted text as typing (the paste is one bracketed
+    block with no Enter in it), and the second read then refuses Enter. A
+    dialog that opens between the second read and Enter, one zellij call
+    (tens of milliseconds), receives the Enter. See the guide's security note.
     """
     pane_id = 'terminal_%s' % pane
     if zellij(session, 'paste', '--pane-id', pane_id, text).returncode != 0:
@@ -1504,16 +1609,24 @@ def tick(args):
     return ('skip' if outcome == 'busy' else outcome), reason
 
 
+def with_note(config, reason):
+    note = message_note(config)
+    return '%s; %s' % (reason, note) if note else reason
+
+
 def cmd_tick(args):
     outcome, reason = tick(args)
+    reason = with_note(load_settings(), reason)
     print('%s\t%s' % (outcome, reason.replace('\n', ' ').replace('\t', ' ')))
     return 0
 
 
 def cmd_fire(args):
-    outcome, reason = fire(load_settings(), args.session_id, args.dry_run)
+    config = load_settings()
+    outcome, reason = fire(config, args.session_id, args.dry_run)
     if outcome == 'busy':
         outcome = 'skip'
+    reason = with_note(config, reason)
     print('%s\t%s' % (outcome, reason.replace('\n', ' ').replace('\t', ' ')))
     return 0
 
@@ -1531,10 +1644,13 @@ def cmd_parse(args):
 
 
 def cmd_message(_args):
-    text, problem = wake_message(load_settings())
+    config = load_settings()
+    text, problem = wake_message(config)
     if text is None:
         print(problem, file=sys.stderr)
         return 1
+    if message_note(config):
+        print(message_note(config), file=sys.stderr)
     print(text)
     return 0
 

@@ -81,13 +81,24 @@ only these three records are read for one:
    structured `apiErrorParams.rate_limit_info.resetsAt` or
    `quotaLimits.resetsAt`;
 3. the harness's own task notification of an agent that failed on the limit,
-   recognised by its record type, whose summary must have the fixed form
+   recognised by the field the harness sets from where the text came from: a
+   `user` entry whose `origin.kind` is `task-notification`, with text content,
+   or, for a notification that arrived during a running turn, a
+   `queued_command` attachment whose `commandMode` and `origin.kind` are both
+   `task-notification`. Its summary must then have the fixed form
    `Agent "..." failed: ... You've hit your 5-hour limit · resets 5am (UTC)`;
    12- and 24-hour times, weekdays, dates and named time zones are read.
 
 Assistant text, prompts, tool inputs and tool results are never read for a
 limit, whatever they contain, so a fetched page or a model's reply that quotes
-a notice, or even a whole API-error record, changes nothing. A reset time more
+a notice, or even a whole API-error record, changes nothing. A prompt a person
+types or pastes is written with `origin.kind: human` (or no origin), one they
+queue during a running turn as a `queue-operation` record and a
+`queued_command` attachment with `commandMode: prompt`, and a tool result as a
+`user` entry with list content and no origin; none of these is read, even when
+its text is a perfect copy of a notice. The queue's `queue-operation` records
+are never read at all, because they say nothing about where their text came
+from. A reset time more
 than five minutes past or more than eight days ahead is rejected and logged.
 Once one of the three has reported a limit, and only then, the status-line
 usage reading the quota command uses (its `five_hour` and `seven_day` windows
@@ -120,19 +131,34 @@ minutes counts as interrupted, because pressing Esc ends a turn without a
 zellij pane id, pastes the message there with
 `zellij --session S action paste --pane-id terminal_N`, and presses Enter with
 `send-keys --pane-id`. Neither command moves the focus or switches anyone's
-tab. Before pasting it reads the pane with `dump-screen --pane-id` and pastes
-only when it sees an empty input box: not when the box holds typed text (a
-dimmed suggestion counts as empty), not while a turn shows `esc to interrupt`,
-not while the harness shows its own usage-limit wait, and not when no input box
-is visible, which covers permission dialogs, question menus and a pane that has
-fallen back to a shell. After the paste it reads the pane again and presses
-Enter at once, only if the input box holds exactly the pasted text and no
-dialog, menu or running turn is shown. Otherwise it presses nothing at all,
-not even a key to clear the box, logs `failed  screen changed after paste: ...`
-(saying whether the text was left in the input box) and leaves the retry to
-the scheduled wake's deferrals or the tick's capped steps; a withheld Enter
-counts as one of the tick's wakes. If the harness shows a long paste as a
-placeholder instead of the text, that also withholds Enter.
+tab. Before pasting it reads the pane with `dump-screen --pane-id`, and it
+pastes only when the screen passes this layout test:
+
+- no `esc to interrupt` (a running turn) and no usage-limit wait of the
+  harness's own in the last 40 lines;
+- exactly one input box is visible (a rule, a line starting with `❯`, any
+  continuation lines, a rule); two candidate boxes, such as a dialog's own
+  text field above the prompt, stop the wake;
+- that box is the last thing on the screen: at most four status lines follow
+  its closing rule, none of them a rule or a `❯` line;
+- no line inside the box shows numbered choices (`❯ 1. Yes`, `2. No`);
+- none of the last 40 lines outside the box shows a dialog marker it knows:
+  numbered choices, `Do you want to` or `Would you like to`, `Esc to cancel`
+  and similar menu hints (`Enter to confirm`, `Press Enter`, `Tab to amend`,
+  `↑/↓`), `(y/n)`, or a permission choice such as `don't ask again`;
+- the box is empty (a dimmed suggestion counts as empty).
+
+Anything else counts as a dialog and nothing is pasted. This fails closed on
+purpose: a model reply that ends with a numbered list, or asks "Do you want
+to...", within the last 40 lines also stops the wake, and the log says which
+line did. After the paste it reads the pane again and presses Enter at once,
+only if the same layout test passes and the box holds exactly the pasted text.
+Otherwise it presses nothing at all, not even a key to clear the box, logs
+`failed  screen changed after paste: ...` (saying whether the text was left in
+the input box) and leaves the retry to the scheduled wake's deferrals or the
+tick's capped steps; a withheld Enter counts as one of the tick's wakes. If the
+harness shows a long paste as a placeholder instead of the text, that also
+withholds Enter, which is why the message is capped at 600 characters.
 
 **The message.** The text is fixed. It starts with
 `Squad conductor, automatic wake-up.` and then, by default:
@@ -155,9 +181,14 @@ spaces and `. , : ' " ( ) ? ! / _ -`, so even a pane that holds a shell instead
 of the harness would not read it as a pipeline, redirection or variable. The
 settings line must be one line, with no control character or escape sequence,
 and may not start with `!` or `/` (the harness reads those as a shell or slash
-command). A setting that breaks any of this, or makes the text longer than
-1,200 characters, stops every wake and says so in the log. The board is read
-only to count items In progress.
+command). A setting that breaks any of this stops every wake and says so in
+the log. A setting that makes the whole text (with the fixed first sentence)
+longer than 600 characters is refused too, but the default message is typed
+instead and every log line says so: the harness shows a long paste as a
+placeholder, which the screen check can never confirm, so such a message would
+sit in the box on every wake. The harness's threshold is not documented and is
+commonly given as 800 characters; 600 keeps a margin and leaves 140 characters
+over the default text. The board is read only to count items In progress.
 
 *Who is trusted.* Anyone who can write the project's settings file
 (`.claude/squad.local.md`) or the environment of the conductor's timer chooses
@@ -171,23 +202,44 @@ permissions; a scratch root it has to create is made owner-only too.
 
 *What it can and cannot detect.* It can tell, from the hooks, that a turn is
 running, that a permission or question dialog was raised, that background tasks
-or scheduled wake-ups are due and that the harness reported a usage limit; and,
-from the screen, an empty input box, typed text, a running turn, a numbered
-menu and the harness's own limit wait. It cannot see keystrokes a person is
-about to type, it does not know the harness's screen layout as a contract (any
-change it does not recognise stops the wake), and it cannot see a dialog that
-appears after its last read. A record whose harness process the hooks could not
-find is never used for typing: the screen check alone shows that an input box
-is there, not which session it belongs to.
+or scheduled wake-ups are due and that the harness reported a usage limit. From
+the screen it detects exactly what the layout test above lists: a running turn,
+the harness's own limit wait, a missing input box, more than one candidate box,
+a box with more than four lines below it, numbered choices inside the box, the
+listed dialog markers in the last 40 lines outside it, and typed text. It does
+not detect a dialog drawn without any of those markers and without disturbing
+the box (for example one placed higher than 40 lines from the bottom, or one
+in words it does not know), keystrokes a person is about to type, or anything
+that appears after its last read. A record whose harness process the hooks
+could not find is never used for typing: the screen check alone shows that an
+input box is there, not which session it belongs to.
 
-*The residual race.* Between the last screen read and the Enter key reaching
-the pane there is one zellij call, typically a few tens of milliseconds. A
-dialog that opens in exactly that window (for example from a background task
-or scheduled trigger finishing at that instant) would receive the Enter, and a
-person typing in that window would have their keystrokes mixed with the paste.
-The check after the paste narrows the window from the whole paste and pause
-to that one call; it cannot close it, because zellij offers no way to send a
-key only if the screen is unchanged.
+*The screen layout is not a contract.* The test reads Claude Code's terminal
+interface, which is not documented and can change in any release. A change it
+does not recognise makes the wake refuse to type and log why, which is safe but
+means no wake. After upgrading the harness, run the opt-in end-to-end test
+again (`SQUAD_TEST_ZELLIJ=1 python3 -m unittest tests.test_wake_zellij`) and
+check the log of the next real wake.
+
+*The two race windows.* The screen can change after a read, and two windows
+remain:
+
+1. Between the first read and the paste: one zellij call, typically a few tens
+   of milliseconds. A dialog that opens here receives the pasted text as
+   keystrokes. The paste carries no Enter, so the text alone cannot confirm a
+   choice, but what a menu does with the letters it receives is the harness's
+   behaviour (the default text holds no digit). The read after the paste then
+   sees the dialog and refuses Enter, and the log says so.
+2. Between the second read and Enter: again one zellij call, a few tens of
+   milliseconds. A dialog that opens here (for example from a background task
+   or scheduled trigger finishing at that instant) receives the Enter, which
+   would accept its highlighted choice. A person typing in either window would
+   have their keystrokes mixed with the paste.
+
+The pause between the paste and the second read (half a second) is not a
+window: whatever opens then is seen by the second read. The windows cannot be
+closed, because zellij offers no way to send a key only if the screen is
+unchanged.
 
 **The hold.** A session that must wait for a person sets a hold:
 
@@ -230,8 +282,11 @@ with `scheduled wake at <time>, source <which>`, `wake` with `wake n of N` or
 keep a timer through a logout, enable lingering (`loginctl enable-linger`).
 Without `systemd-run` the hook still records the reset time and the next tick
 fires the wake once that time has come, up to ten minutes late. A transient
-timer does not survive a reboot; after one, the session is gone too and the
-conductor starts a new one. Without zellij there is no conductor at all. A
+timer does not survive a reboot, nor a logout without lingering. The
+conductor's own timer is enabled, so it returns at the next boot or login, and
+its ten-minute tick covers the lost one-shot: it fires a scheduled wake that is
+overdue, and otherwise wakes with its backoff (after a reboot the session is
+usually gone too, and the conductor starts a new one). Without zellij there is no conductor at all. A
 session started without the 0.8.0 hooks has no record, and the conductor
 leaves it alone and says so.
 

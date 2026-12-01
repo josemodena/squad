@@ -42,10 +42,12 @@ DIALOG_SCREEN = '\n'.join([
 ])
 LIMIT_SCREEN = IDLE_SCREEN.replace('  status line', '  Usage limit reached · limit resets 5:00am\n  Continuing automatically at 5:00am · Esc to cancel')
 
-# The fake draws a paste into the input box (the line after a rule that starts
-# with the prompt sign) and clears it on Enter, as the harness does. A
+# The fake draws a paste into the input box (the first line after a rule that
+# starts with the prompt sign) and clears it on Enter, as the harness does. A
 # screen-after.txt replaces the screen after the first dump-screen, so the
-# screen can change between the check before the paste and the one after it.
+# screen can change between the check before the paste and the one after it;
+# a screen-after-2.txt then replaces it after the second dump-screen, between
+# the check after the paste and Enter.
 FAKE_ZELLIJ = r'''#!/usr/bin/env python3
 import json, os, sys
 d = os.environ['FAKE_DIR']
@@ -66,6 +68,8 @@ elif 'dump-screen' in args:
     print(open(path).read())
     if os.path.exists(os.path.join(d, 'screen-after.txt')):
         os.replace(os.path.join(d, 'screen-after.txt'), path)
+        if os.path.exists(os.path.join(d, 'screen-after-2.txt')):
+            os.replace(os.path.join(d, 'screen-after-2.txt'), os.path.join(d, 'screen-after.txt'))
 elif 'paste' in args and not os.path.exists(os.path.join(d, 'paste-not-shown')):
     redraw(args[-1])
 elif 'send-keys' in args and 'Enter' in args:
@@ -148,10 +152,12 @@ class Fixture(unittest.TestCase):
         self.settings.write_text('---\nrepository: example/project\nscratch_root: %s\nchief_of_staff: Lead\n'
                                  'conductor_session: sample\n%s---\n' % (self.scratch, extra))
 
-    def screen(self, text, after=None):
+    def screen(self, text, after=None, after_2=None):
         (self.base / 'screen.txt').write_text(text)
         if after is not None:
             (self.base / 'screen-after.txt').write_text(after)
+        if after_2 is not None:
+            (self.base / 'screen-after-2.txt').write_text(after_2)
 
     def board(self, statuses, title='A piece'):
         items = [{'number': i + 1, 'title': title, 'archived': False, 'fields': {'Status': s}}
@@ -672,6 +678,203 @@ class UntrustedTextNeverSetsAReset(Fixture):
                       self.log_lines()[-1])
 
 
+class OnlyHarnessRecordTypesCarryANotice(Fixture):
+    """For each record type the harness writes for text a person types, queues
+    or pastes, or that a tool returns, a perfect failed-agent notice in it is
+    ignored. Field names and values follow real transcripts' structure; the
+    text is a sample."""
+
+    stop_after = UntrustedTextNeverSetsAReset.stop_after
+    tool_result = UntrustedTextNeverSetsAReset.tool_result
+    assert_nothing_scheduled_and_backstop_free = UntrustedTextNeverSetsAReset.assert_nothing_scheduled_and_backstop_free
+
+    def notice(self):
+        return failed_agent_entry(self.now - 30 * 60 - 5)['message']['content']
+
+    def when(self):
+        return iso(self.now - 30 * 60 - 5)
+
+    def test_a_queued_prompt_carrying_a_perfect_notice(self):
+        # A prompt a person queues during a running turn: the queue's enqueue
+        # record, which names no origin.
+        self.stop_after({'type': 'queue-operation', 'operation': 'enqueue', 'timestamp': self.when(),
+                         'sessionId': 's1', 'content': self.notice()})
+        self.assert_nothing_scheduled_and_backstop_free()
+
+    def test_the_queue_removing_a_prompt_carrying_a_notice(self):
+        self.stop_after({'type': 'queue-operation', 'operation': 'remove', 'timestamp': self.when(),
+                         'sessionId': 's1', 'content': self.notice()})
+        self.assert_nothing_scheduled_and_backstop_free()
+
+    def test_a_queued_prompt_as_an_attachment(self):
+        self.stop_after({'type': 'attachment', 'timestamp': self.when(),
+                         'attachment': {'type': 'queued_command', 'commandMode': 'prompt',
+                                        'origin': {'kind': 'human'}, 'prompt': self.notice()}})
+        self.assert_nothing_scheduled_and_backstop_free()
+
+    def test_an_attachment_with_only_one_of_the_two_marks(self):
+        for mode, origin in (('task-notification', {'kind': 'human'}), ('prompt', {'kind': 'task-notification'}),
+                             ('task-notification', None), ('task-notification', 'task-notification')):
+            attachment = {'type': 'queued_command', 'commandMode': mode, 'prompt': self.notice()}
+            if origin is not None:
+                attachment['origin'] = origin
+            self.assertIsNone(wake.harness_notification({'type': 'attachment', 'attachment': attachment}),
+                              (mode, origin))
+
+    def test_a_typed_or_pasted_prompt_marked_human(self):
+        self.stop_after({'type': 'user', 'timestamp': self.when(), 'origin': {'kind': 'human'},
+                         'promptSource': 'user', 'message': {'role': 'user', 'content': self.notice()}})
+        self.assert_nothing_scheduled_and_backstop_free()
+
+    def test_a_prompt_from_another_producer(self):
+        self.stop_after({'type': 'user', 'timestamp': self.when(), 'origin': {'kind': 'coordinator'},
+                         'message': {'role': 'user', 'content': self.notice()}})
+        self.assert_nothing_scheduled_and_backstop_free()
+
+    def test_a_tool_result_holding_a_perfect_notice(self):
+        self.stop_after(self.tool_result(self.notice()))
+        self.assert_nothing_scheduled_and_backstop_free()
+
+    def test_a_tool_result_whose_list_content_sits_in_a_marked_entry(self):
+        # Even with the mark, only string content is read: a tool result's
+        # list content never is.
+        entry = self.tool_result(self.notice())
+        entry['origin'] = {'kind': 'task-notification'}
+        self.assertIsNone(wake.harness_notification(entry))
+
+    def test_the_harness_notification_itself_is_still_read(self):
+        self.assertEqual(wake.harness_notification(failed_agent_entry(self.now)), self.notice())
+
+
+# Screens for the layout test. Each holds an input box that would pass the
+# old check (a rule, the prompt sign, a rule) in a layout that is not idle.
+RULE = '─' * 60
+DIALOG_ABOVE_BOX = '\n'.join([
+    'some earlier output', 'Bash command', '  rm -rf build', 'Do you want to proceed?', '❯ 1. Yes', '  2. No',
+    RULE, '❯ ', RULE, '  status line'])
+BOX_IN_SCROLLBACK = '\n'.join([
+    'some earlier output', RULE, '❯ ', RULE, '  status line', 'Select a model', '❯ 1. Default', '  2. Other',
+    '  3. Third'])
+BOX_IN_SCROLLBACK_PLAIN = '\n'.join(['some earlier output', RULE, '❯ ', RULE] + ['  more output %d' % i
+                                                                                  for i in range(6)])
+FIELD_IN_A_DIALOG = '\n'.join([
+    'some earlier output', 'Rename this session', RULE, '❯ ', RULE, '  Enter to confirm · Esc to cancel'])
+TWO_BOXES = '\n'.join([
+    'some earlier output', 'Name the branch', RULE, '❯ ', RULE, '', RULE, '❯ ', RULE, '  status line'])
+
+
+class LayoutTest(Fixture):
+    """The input box counts only in the idle layout, before and after the paste."""
+
+    def entered(self):
+        return [c for c in self.typed() if 'send-keys' in c]
+
+    def pasted(self):
+        return [c for c in self.typed() if 'paste' in c]
+
+    def test_each_layout_is_a_dialog(self):
+        for name, screen in (('dialog above the box', DIALOG_ABOVE_BOX), ('box in scrollback', BOX_IN_SCROLLBACK),
+                             ('box in scrollback, plain lines below', BOX_IN_SCROLLBACK_PLAIN),
+                             ('text field in a dialog', FIELD_IN_A_DIALOG), ('two boxes', TWO_BOXES)):
+            self.assertEqual(wake.classify_screen(screen)[0], 'dialog', name)
+            with_text = screen.replace('❯ \n', '❯ the pasted text\n', 1)
+            self.assertEqual(wake.read_screen(with_text)[0], 'dialog', name + ', holding text')
+
+    def test_the_idle_layout_allows_a_few_status_lines(self):
+        screen = '\n'.join(['output', RULE, '❯ ', RULE] + ['  status %d' % i for i in range(wake.MAX_STATUS_LINES)])
+        self.assertEqual(wake.classify_screen(screen)[0], 'idle')
+        screen += '\n  one line too many'
+        self.assertEqual(wake.classify_screen(screen)[0], 'dialog')
+
+    def test_a_dialog_marker_high_up_but_within_the_scan(self):
+        screen = '\n'.join(['Do you want to proceed?'] + ['output'] * 30 + [RULE, '❯ ', RULE, '  status'])
+        self.assertEqual(wake.classify_screen(screen)[0], 'dialog')
+        screen = '\n'.join(['Do you want to proceed?'] + ['output'] * 40 + [RULE, '❯ ', RULE, '  status'])
+        self.assertEqual(wake.classify_screen(screen)[0], 'idle')
+
+    def test_no_paste_into_any_of_the_layouts(self):
+        self.idle_session(minutes_ago=30)
+        for screen in (DIALOG_ABOVE_BOX, BOX_IN_SCROLLBACK, BOX_IN_SCROLLBACK_PLAIN, FIELD_IN_A_DIALOG, TWO_BOXES):
+            self.screen(screen)
+            out = self.tick()
+            self.assertTrue(out.startswith('skip\twake 1 of 4'), out)
+            self.assertIn('but not typing', out)
+        self.assertEqual(self.typed(), [])
+
+    def test_no_enter_when_a_layout_shows_after_the_paste(self):
+        # The reviewer's case: a dialog drawn above a box that holds exactly the
+        # pasted text. The fake draws the paste into the first box.
+        for screen in (DIALOG_ABOVE_BOX, BOX_IN_SCROLLBACK, FIELD_IN_A_DIALOG, TWO_BOXES):
+            (self.base / 'zellij.log').unlink(missing_ok=True)
+            (self.scratch / 'conductor.wakes').unlink(missing_ok=True)
+            self.idle_session(minutes_ago=30)
+            self.screen(IDLE_SCREEN, after=screen)
+            out = self.tick()
+            self.assertTrue(out.startswith('failed\tscreen changed after paste'), out)
+            self.assertEqual(len(self.pasted()), 1)
+            self.assertEqual(self.entered(), [], screen)
+
+    def test_a_dialog_that_opens_between_the_first_read_and_the_paste(self):
+        # The dialog is on screen when the paste arrives: the paste goes to
+        # whatever has the keyboard, and the read after it refuses Enter.
+        self.idle_session(minutes_ago=30)
+        self.screen(IDLE_SCREEN, after=DIALOG_ABOVE_BOX)
+        out = self.tick()
+        self.assertIn('a line outside the input box shows', out)
+        self.assertIn('the pasted text was left in the input box, unsubmitted', out)
+        self.assertEqual(self.entered(), [])
+
+    def test_the_residual_window_between_the_second_read_and_enter(self):
+        # A dialog that opens after the second read and before Enter arrives
+        # is not seen: Enter is pressed. This is the residual window, one
+        # zellij call long; the guide's security note describes it.
+        self.idle_session(minutes_ago=30)
+        typed = IDLE_SCREEN.replace('❯ \x1b[2mTry "summarise the board"\x1b[22m', '❯ ' + wake.wake_message({})[0])
+        self.screen(IDLE_SCREEN, after=typed, after_2=DIALOG_SCREEN)
+        (self.base / 'paste-not-shown').write_text('')
+        out = self.tick()
+        self.assertTrue(out.startswith('wake\t'), out)
+        self.assertEqual(len(self.entered()), 1)
+
+
+class ReleaseADanglingHold(Fixture):
+    def test_a_hold_that_is_a_dangling_link_can_be_released(self):
+        self.scratch.mkdir(parents=True, exist_ok=True)
+        target = self.base / 'gone'
+        hold = self.scratch / 'conductor.hold'
+        hold.symlink_to(target)
+        self.idle_session(minutes_ago=30)
+        self.assertIn('hold: ', self.tick())
+        out = self.run_wake('release')
+        self.assertIn('Hold released', out)
+        self.assertFalse(os.path.lexists(hold))
+        self.assertFalse(target.exists())
+
+    def test_release_removes_a_link_and_not_its_target(self):
+        self.scratch.mkdir(parents=True, exist_ok=True)
+        target = self.base / 'kept.txt'
+        target.write_text('not a hold')
+        (self.scratch / 'conductor.hold').symlink_to(target)
+        self.assertIn('Hold released', self.run_wake('release'))
+        self.assertTrue(target.exists())
+
+
+class MessageCap(Fixture):
+    def test_a_message_over_the_cap_falls_back_to_the_default_and_says_so(self):
+        self.write_settings('conductor_wake_message: %s\n' % ('Resume the work. ' * 40).strip())
+        self.idle_session(minutes_ago=30)
+        out = self.tick()
+        self.assertTrue(out.startswith('wake\t'), out)
+        self.assertIn('over the cap of %d' % wake.MAX_MESSAGE, out)
+        self.assertIn('the default message is used', out)
+        pasted = [c for c in self.typed() if 'paste' in c][0][-1]
+        self.assertEqual(pasted, wake.MARKER + ' ' + wake.DEFAULT_MESSAGE)
+
+    def test_the_cap_leaves_room_over_the_default(self):
+        self.assertLess(len(wake.MARKER + ' ' + wake.DEFAULT_MESSAGE) + 100, wake.MAX_MESSAGE)
+        self.assertLessEqual(wake.MAX_MESSAGE, 600)
+
+
 class EnterOnlyAfterASecondLook(Fixture):
     PROBE = '\n'.join(['Bash command', '  rm -rf build', 'Do you want to proceed?', '❯ 1. Yes', '  2. No', ''])
 
@@ -847,7 +1050,10 @@ class MessageFilter(unittest.TestCase):
         self.assertEqual(problem, '')
 
     def test_the_length_is_capped(self):
-        self.assertIn('longer than', self.refused('a' * wake.MAX_MESSAGE))
+        config = {'conductor_wake_message': 'a' * wake.MAX_MESSAGE}
+        self.assertEqual(wake.wake_message(config), (wake.MARKER + ' ' + wake.DEFAULT_MESSAGE, ''))
+        self.assertIn('over the cap', wake.message_note(config))
+        self.assertEqual(wake.message_note({'conductor_wake_message': 'Resume the work.'}), '')
 
 
 class RecordWithoutAProcess(Fixture):

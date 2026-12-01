@@ -37,7 +37,7 @@ def box(*_):
     body = '\r\n'.join(('\u276f ' if i == 0 else '  ') + row for i, row in enumerate(rows))
     # The terminal is raw, so every line ends with a carriage return too.
     sys.stdout.write('\x1b[2J\x1b[H' + 'stand-in harness\r\n' + '\u2500' * 60 + '\r\n' + body + '\r\n'
-                     + '\u2500' * 60 + '\r\n')
+                     + '\u2500' * 60 + '\r\n' + '  ? for shortcuts\r\n')
     sys.stdout.flush()
 signal.signal(signal.SIGWINCH, box)
 hook('SessionStart', source='startup')
