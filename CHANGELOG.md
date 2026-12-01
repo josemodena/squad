@@ -11,22 +11,37 @@ The conductor wakes an open but idle Project Manager session (Claude Code).
   at every turn boundary keep a small activity record per session under
   `<scratch_root>/conductor-sessions/`.
 - After a usage limit the wake is event-driven: when a turn, or an agent it
-  started, ends on the limit, the hook reads the reset time (from the hook
-  input, then the transcript's structured reset time or limit notice, then the
-  status-line usage reading) and schedules one one-shot systemd user timer for
-  a little after the reset. No wake is sent before it. A busy session defers it;
-  a wake that meets the limit again schedules the next, up to a cap.
+  started, ends on the limit, the hook reads the reset time and schedules one
+  one-shot systemd user timer for a little after the reset. No wake is sent
+  before it. A busy session defers it; a wake that meets the limit again
+  schedules the next, up to a cap.
+- Only the harness's own records report a limit: the `StopFailure` hook input
+  with `error: rate_limit`, the transcript's API-error entry (recognised by its
+  fields, read for its structured reset time) and the harness's notification
+  of an agent that failed on the limit, in its fixed form. Assistant text,
+  prompts, tool inputs and tool results are never read for one. A reset more
+  than five minutes past or eight days ahead is rejected and does not silence
+  the backstop; the status-line usage reading only fills in a missing time for
+  a limit the harness already reported.
 - The ten-minute tick is the backstop: it wakes only when no one-shot is
   pending and no known reset is ahead, with a 15, 30, 60, 120 minute backoff and
   a cap of four per idle period, never while a turn runs, a dialog waits, the
   input holds typed text or nothing is In progress.
 - The text is typed by zellij pane id, so focus and the current tab never
-  change, and only after the pane shows an empty input prompt. It is the
+  change, and only after the pane shows an empty input prompt. After the paste
+  the pane is read again and Enter is pressed only if the input box holds
+  exactly the pasted text with no dialog, menu or running turn; otherwise no
+  key is sent and the log says `screen changed after paste`. The text is the
   plugin's constant or one settings line, restricted to plain prose
-  characters, and is never built from board or issue content.
+  characters, one line, with no control characters and no `!` or `/` at the
+  start, and is never built from board or issue content.
+- A record whose harness process the hooks could not find is never typed
+  into. The wake's records, hold, log and locks are owner-only.
 - `squad.sh hold "<reason>" [--until <time>]` and `squad.sh release` set and
-  clear a hold, which stops starting, scheduling and waking; `squad.sh
-  settings` shows it. An empty hand-made hold file still holds.
+  clear a hold, which stops starting, scheduling and waking and cancels
+  pending one-shots; `squad.sh settings` shows it. An empty hand-made hold
+  file still holds, and an unreadable or malformed one counts as in force.
+  `conductor_wake: off` cancels pending one-shots too.
 - Every conductor run logs exactly one line, including the new `timer` and
   `wake` outcomes; the session-created note joins the `started` line.
 - New settings: `conductor_wake`, `conductor_wake_after_minutes`,

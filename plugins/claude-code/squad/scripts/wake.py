@@ -28,8 +28,8 @@ remember to schedule it.
 The resume message is fixed: the plugin's text below, or one line from the
 project's settings file. Nothing from the board, an issue, a pull request, a
 transcript or any other data an outsider could write is ever typed. The board
-is read only to count the items whose Status is In progress, and the
-transcript only for a reset time.
+is read only to count the items whose Status is In progress, and of the
+transcript only the harness's own limit records are read, for a reset time.
 
 Every decision is one line in the conductor's log.
 
@@ -44,6 +44,7 @@ Environment, for tests:
                                  is presumed interrupted (5400)
   SQUAD_CONDUCTOR_PENDING_GRACE  seconds background tasks are waited for (7200)
   SQUAD_USAGE_FILE               the status-line usage reading
+  SQUAD_HARNESS_COMM             the harness's process name (claude)
 """
 import argparse
 import datetime as dt
@@ -144,8 +145,11 @@ def scratch_root(config):
     return Path(os.path.expanduser(config.get('scratch_root') or '~/.cache/squad-scratch'))
 
 
+SESSIONS_DIR = 'conductor-sessions'
+
+
 def sessions_dir(config):
-    return scratch_root(config) / 'conductor-sessions'
+    return scratch_root(config) / SESSIONS_DIR
 
 
 def hold_path(config):
@@ -195,11 +199,27 @@ def after_minutes(config):
 
 
 def wake_message(config):
-    """The text to type, or (None, why) when the setting is unusable."""
-    custom = str(config.get('conductor_wake_message', '')).strip()
+    """The text to type, or (None, why) when the setting is unusable.
+
+    The project's line is checked before anything is stripped from it: it is
+    one line of plain prose, with no control character or escape sequence, no
+    newline, and no "!" or "/" where a line starts (the harness reads "!" there
+    as a shell command and "/" as a slash command), and the whole text stays
+    under the length cap.
+    """
+    raw = str(config.get('conductor_wake_message', ''))
+    if any(ord(char) < 32 or 127 <= ord(char) < 160 for char in raw if char not in ' \t'):
+        if '\n' in raw or '\r' in raw:
+            return None, 'the wake message in the settings holds a line break; it must be one line'
+        return None, 'the wake message in the settings holds a control character or an escape sequence'
+    custom = raw.strip()
+    if re.match(r'[!/]', custom):
+        return None, 'the wake message in the settings starts with "!" or "/", which the harness reads as a command'
     text = MARKER + ' ' + (custom or DEFAULT_MESSAGE)
     if len(text) > MAX_MESSAGE:
         return None, 'the wake message in the settings is longer than %d characters' % MAX_MESSAGE
+    if re.search(r'(?:^|[\r\n])\s*[!/]', text):
+        return None, 'the wake message has "!" or "/" at the start of a line'
     if not SAFE_TEXT.fullmatch(text):
         return None, ('the wake message in the settings holds a character outside plain prose '
                       '(letters, digits, spaces and . , : \' " ( ) ? ! / _ -)')
@@ -221,14 +241,52 @@ def duration(seconds):
     return '%dh%02dm' % (seconds // 3600, (seconds % 3600) // 60)
 
 
+def private_dir(path, own=False):
+    """Make a folder owner-only (0700) when this file creates it.
+
+    `own` marks a folder that belongs to the wake alone (the session records):
+    it is made owner-only even when it already exists with wider permissions.
+    A folder it shares with the rest of Squad, such as the scratch root, is
+    created owner-only but otherwise left as the owner set it.
+    """
+    path = Path(path)
+    if not path.is_dir():
+        missing = []
+        for folder in (path, *path.parents):
+            if folder.is_dir():
+                break
+            missing.append(folder)
+        for folder in reversed(missing):
+            try:
+                folder.mkdir(mode=0o700)
+            except FileExistsError:
+                continue
+            folder.chmod(0o700)
+    elif own and (path.stat().st_mode & 0o077):
+        path.chmod(0o700)
+    return path
+
+
+def private_open(path, flags):
+    """Open a file owner-only (0600), and narrow it if it already exists wider."""
+    descriptor = os.open(str(path), flags | os.O_CREAT, 0o600)
+    try:
+        if os.fstat(descriptor).st_mode & 0o077:
+            os.fchmod(descriptor, 0o600)
+    except OSError:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
 def log(config, outcome, reason):
     """One line in the conductor's log, in its format."""
     try:
         path = log_path(config)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        private_dir(path.parent)
         line = '%s  %-7s %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime()), outcome,
                                   reason.replace('\n', ' '))
-        with open(path, 'a') as handle:
+        with os.fdopen(private_open(path, os.O_WRONLY | os.O_APPEND), 'a') as handle:
             handle.write(line)
     except OSError:
         pass
@@ -245,10 +303,16 @@ def read_json(path, default=None):
 
 
 def write_json(path, data):
+    """Write a state file owner-only (0600), atomically."""
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    private_dir(path.parent, own=path.parent.name == SESSIONS_DIR)
     tmp = path.with_name('.' + path.name + '.%d.tmp' % os.getpid())
-    tmp.write_text(json.dumps(data, indent=1, sort_keys=True) + '\n')
+    try:
+        tmp.unlink()
+    except FileNotFoundError:
+        pass
+    with os.fdopen(private_open(tmp, os.O_WRONLY | os.O_TRUNC | os.O_EXCL), 'w') as handle:
+        handle.write(json.dumps(data, indent=1, sort_keys=True) + '\n')
     os.replace(tmp, path)
 
 
@@ -257,8 +321,8 @@ class Locked:
         self.path = Path(str(path) + '.lock')
 
     def __enter__(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.handle = open(self.path, 'a')
+        private_dir(self.path.parent, own=self.path.parent.name == SESSIONS_DIR)
+        self.handle = os.fdopen(private_open(self.path, os.O_WRONLY | os.O_APPEND), 'a')
         fcntl.flock(self.handle, fcntl.LOCK_EX)
         return self
 
@@ -397,65 +461,146 @@ def record_time(entry):
         return None
 
 
-def strings_in(value, depth=0):
-    if depth > 6:
-        return
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict):
-        for item in value.values():
-            yield from strings_in(item, depth + 1)
-    elif isinstance(value, list):
-        for item in value:
-            yield from strings_in(item, depth + 1)
+# A reset time is accepted only within this window around now: a time more
+# than a few minutes past, or more than eight days ahead (the longest window
+# is seven days), is not a reset the harness reported.
+RESET_PAST = 300
+RESET_AHEAD = 8 * 86400
+
+
+def reset_in_range(reset, at):
+    return isinstance(reset, (int, float)) and not isinstance(reset, bool) and \
+        at - RESET_PAST <= float(reset) <= at + RESET_AHEAD
+
+
+def reset_ahead(limit, at):
+    """A recorded reset that is still ahead and inside the window, or None.
+
+    A recorded time outside the window (a record written by an older version,
+    or edited by hand) never counts, so it cannot silence the backstop.
+    """
+    reset = (limit or {}).get('reset_at')
+    return float(reset) if reset_in_range(reset, at) and float(reset) > at else None
+
+
+# The notice as the harness renders it, anchored at the start of the text:
+# "You've hit your 5-hour limit · resets 5am (UTC)", optionally after
+# "API Error: ". Text that merely contains the words somewhere is not read.
+ANCHORED_NOTICE = re.compile(r"(?:API Error: )?(?P<notice>You've hit your [A-Za-z0-9 -]{1,30}? limit"
+                             r"\s*[·•|]\s*resets\s[^\n<]{1,160})")
+
+# The harness's own notification of a failed agent, read from its start: the
+# task-id, tool-use-id and output-file elements, the failed status, then a
+# summary that says the agent failed on the limit. The agent's description is
+# quoted and may hold no quote, newline or angle bracket, so it cannot fake the
+# rest of the line.
+FAILED_AGENT = re.compile(
+    r'<task-notification>\s*(?:<(?P<tag>task-id|tool-use-id|output-file)>[^<\n]*</(?P=tag)>\s*)*'
+    r'<status>failed</status>\s*<summary>Agent "[^"\n<]{0,200}" failed: (?:[A-Za-z ,]{0,80}: )?'
+    r"(?P<notice>You've hit your [A-Za-z0-9 -]{1,30}? limit\s*[·•|]\s*resets\s[^\n<]{1,160})</summary>")
+
+
+def anchored_notice(text, reference):
+    """A limit notice that the text starts with, or None. See ANCHORED_NOTICE."""
+    match = ANCHORED_NOTICE.match((text or '').strip())
+    return parse_notice(match.group('notice'), reference) if match else None
+
+
+def harness_api_error(entry):
+    """The harness's own record of a turn that ended on a usage limit.
+
+    It is recognised by its record fields, never by its text: an assistant
+    entry the harness synthesised (model "<synthetic>") with isApiErrorMessage
+    true and error "rate_limit". A model's reply, a tool result or a fetched
+    page that quotes such a record is a string inside another entry and never
+    has these fields at the top level.
+    """
+    return (isinstance(entry, dict) and entry.get('type') == 'assistant'
+            and entry.get('isApiErrorMessage') is True and entry.get('error') == 'rate_limit'
+            and isinstance(entry.get('message'), dict) and entry['message'].get('model') == '<synthetic>')
+
+
+def harness_notification(entry):
+    """The text of the harness's own task notification, or None.
+
+    Recognised by record type: a user entry whose origin the harness marked
+    task-notification, the queued-command attachment of one, or the queue's
+    enqueue operation. A prompt a person typed carries no such origin.
+    """
+    if not isinstance(entry, dict):
+        return None
+    kind = entry.get('type')
+    if kind == 'user' and (entry.get('origin') or {}).get('kind') == 'task-notification':
+        content = (entry.get('message') or {}).get('content')
+        return content if isinstance(content, str) else None
+    if kind == 'attachment':
+        attachment = entry.get('attachment') or {}
+        if attachment.get('type') == 'queued_command' and attachment.get('commandMode') == 'task-notification' \
+                and (attachment.get('origin') or {}).get('kind') == 'task-notification':
+            prompt = attachment.get('prompt')
+            return prompt if isinstance(prompt, str) else None
+    if kind == 'queue-operation' and entry.get('operation') == 'enqueue':
+        content = entry.get('content')
+        return content if isinstance(content, str) and content.startswith('<task-notification>') else None
+    return None
 
 
 def limits_in_transcript(path, since, at):
-    """Usage limits recorded in a transcript after `since`.
+    """Usage limits the harness itself recorded in a transcript after `since`.
 
-    Two kinds of record: the harness's own API-error entry, which carries a
-    structured reset time (apiErrorParams.rate_limit_info.resetsAt, or
-    quotaLimits.resetsAt), and any text that quotes a limit notice, such as
-    the notice of an agent that was cut off by the limit.
+    Two kinds of record only, both identified by their record type and fields:
+    the harness's API-error entry, which carries a structured reset time
+    (apiErrorParams.rate_limit_info.resetsAt, or quotaLimits.resetsAt), and
+    the harness's task notification of an agent that failed on the limit,
+    whose summary is read only in its fixed form. Assistant text, user text,
+    tool results and tool inputs are never read, whatever they contain.
     """
     found = []
     for entry in transcript_tail(path):
+        if not isinstance(entry, dict):
+            continue
         when = record_time(entry)
         if when is None or when <= since or when > at + 60:
             continue
-        info = ((entry.get('apiErrorParams') or {}).get('rate_limit_info')
-                or entry.get('quotaLimits') or {}) if isinstance(entry, dict) else {}
-        reset = info.get('resetsAt') if isinstance(info, dict) else None
-        if isinstance(reset, (int, float)) and reset > 0:
-            found.append({'kind': info.get('rateLimitType') or 'unknown', 'reset_at': float(reset),
-                          'source': 'transcript (structured reset time)'})
+        if harness_api_error(entry):
+            reset, kind = None, 'unknown'
+            for info in ((entry.get('apiErrorParams') or {}).get('rate_limit_info'), entry.get('quotaLimits')):
+                if isinstance(info, dict) and isinstance(info.get('resetsAt'), (int, float)) \
+                        and not isinstance(info.get('resetsAt'), bool):
+                    reset, kind = float(info['resetsAt']), str(info.get('rateLimitType') or 'unknown')[:30]
+                    break
+            found.append({'kind': kind, 'reset_at': reset, 'source': 'transcript (structured reset time)'})
             continue
-        for text in strings_in(entry.get('message') or entry.get('content') or ''):
-            if 'hit your' not in text:
-                continue
-            notice = parse_notice(text, when)
-            if notice:
-                notice['source'] = 'transcript (limit notice text)'
+        text = harness_notification(entry)
+        if text:
+            match = FAILED_AGENT.match(text.strip())
+            if match:
+                notice = parse_notice(match.group('notice'), when) or {'kind': 'unknown', 'reset_at': None}
+                notice['source'] = 'transcript (failed agent notice)'
                 found.append(notice)
-                break
     return found
 
 
-def usage_reading(config, kind):
+def usage_reading(config, kind, at):
     """The status-line usage reading's reset time for a window at its limit.
 
     The file is the one the quota command reads (the status line's
     rate_limits fields). A window counts only when it is used up, or when it
-    is the kind of limit that was hit.
+    is the kind of limit that was hit. It is consulted only once the harness
+    has reported a limit; it never establishes one by itself.
     """
     path = os.path.expanduser(config.get('usage_file') or '~/.cache/claude-code/usage.json')
     data = read_json(path, {}) or {}
+    if not isinstance(data, dict):
+        return None
     best = None
     for window in ('five_hour', 'seven_day'):
         meter = data.get(window) or {}
+        if not isinstance(meter, dict):
+            continue
         reset = meter.get('resets_at')
         used = meter.get('used_percentage') or 0
-        if not isinstance(reset, (int, float)):
+        if not reset_in_range(reset, at) or not isinstance(used, (int, float)):
             continue
         if used >= 100 or kind == window:
             if best is None or reset > best:
@@ -466,16 +611,21 @@ def usage_reading(config, kind):
 def find_limit(config, event, record, at):
     """A usage limit that ended this turn or an agent of it, or None.
 
-    The sources, in order of preference: the hook's own input, the
-    transcript, the status-line usage reading. The first with a reset time
-    wins; a limit with no readable reset time is still returned, so the tick
-    knows the reset could not be read.
+    A limit is established only by the harness itself: the StopFailure hook's
+    input when its error is rate_limit, the harness's API-error entry in the
+    transcript, or its notice of an agent that failed on the limit. The reset
+    time comes from the first of those that has one inside the accepted
+    window; failing that, and only once a limit is established, from the
+    status-line usage reading. A limit with no usable reset time is still
+    returned, so the tick knows the reset could not be read; a time outside
+    the window is reported as such and never scheduled.
     """
     name = event.get('hook_event_name', '')
+    hit = name == 'StopFailure' and str(event.get('error')) == 'rate_limit'
     candidates = []
-    if name == 'StopFailure':
+    if hit:
         for text in (event.get('error_details'), event.get('last_assistant_message')):
-            notice = parse_notice(str(text or ''), at)
+            notice = anchored_notice(str(text or ''), at)
             if notice and notice.get('reset_at'):
                 notice['source'] = 'hook input'
                 candidates.append(notice)
@@ -487,18 +637,21 @@ def find_limit(config, event, record, at):
     for path in paths:
         if path:
             candidates.extend(limits_in_transcript(path, since, at))
-    hit = name == 'StopFailure' and str(event.get('error')) == 'rate_limit'
-    timed = [c for c in candidates if c.get('reset_at') and c['reset_at'] > at]
+    if not candidates and not hit:
+        return None
+    timed = [c for c in candidates if reset_in_range(c.get('reset_at'), at)]
     if timed:
-        best = max(timed, key=lambda c: c['reset_at'])
-        return best
-    if candidates or hit:
-        kind = next((c['kind'] for c in candidates if c.get('kind')), 'unknown')
-        reset = usage_reading(config, kind)
-        if reset and reset > at:
-            return {'kind': kind, 'reset_at': reset, 'source': 'status-line usage reading'}
-        return {'kind': kind, 'reset_at': None, 'source': 'none: the reset time could not be read'}
-    return None
+        return max(timed, key=lambda c: c['reset_at'])
+    kind = next((c['kind'] for c in candidates if c.get('kind') and c['kind'] != 'unknown'), 'unknown')
+    reset = usage_reading(config, kind, at)
+    if reset and reset > at:
+        return {'kind': kind, 'reset_at': reset, 'source': 'status-line usage reading'}
+    rejected = [c for c in candidates if c.get('reset_at')]
+    if rejected:
+        return {'kind': kind, 'reset_at': None,
+                'source': 'none: the reset time read (%s, from %s) is outside the accepted window' % (
+                    stamp(rejected[0]['reset_at']), rejected[0].get('source'))}
+    return {'kind': kind, 'reset_at': None, 'source': 'none: the reset time could not be read'}
 
 
 # --- the one-shot timer --------------------------------------------------------
@@ -545,6 +698,36 @@ def cancel(record):
                        capture_output=True, timeout=20)
 
 
+def cancel_pending(config):
+    """Stop every pending one-shot and clear it from its record. Returns how many.
+
+    Switching waking off, or setting a hold, calls this, so a timer made
+    before cannot fire later. A timer that fires anyway (one made by hand, or
+    one this could not stop) meets the same hold or setting and does nothing.
+    """
+    cancelled = 0
+    try:
+        paths = sorted(sessions_dir(config).glob('*.json'))
+    except OSError:
+        return 0
+    for path in paths:
+        record = read_json(path)
+        if not isinstance(record, dict) or not (record.get('scheduled') or {}).get('at'):
+            continue
+        with Locked(path):
+            record = read_json(path)
+            if not isinstance(record, dict) or not (record.get('scheduled') or {}).get('at'):
+                continue
+            try:
+                cancel(record)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            record['scheduled'] = None
+            write_json(path, record)
+            cancelled += 1
+    return cancelled
+
+
 def margin_seconds(config):
     return 60 * setting_int(config, 'conductor_wake_after_reset_minutes', 2)
 
@@ -556,19 +739,25 @@ def handle_limit(config, record, limit, at):
     if record.get('zellij_session') != conductor_session(config):
         return None
     if not limit.get('reset_at'):
-        return ('skip', 'usage limit (%s) seen, but the reset time could not be read; the ten-minute '
-                'tick wakes the session with its backoff' % limit.get('kind'))
+        return ('skip', 'usage limit (%s) seen, but no reset time was accepted (%s); the ten-minute '
+                'tick wakes the session with its backoff' % (limit.get('kind'), limit.get('source')))
     if hold_in_force(config, at):
+        if (record.get('scheduled') or {}).get('at'):
+            cancel(record)
+        record['scheduled'] = None
         return ('skip', 'usage limit (%s) until %s, but a hold is in force: no wake is scheduled' % (
             limit.get('kind'), stamp(limit['reset_at'])))
     if not wake_enabled(config):
+        if (record.get('scheduled') or {}).get('at'):
+            cancel(record)
+        record['scheduled'] = None
         return None
     repeats = setting_int(config, 'conductor_wake_limit_repeats', 3)
     if record.get('limit_wakes', 0) >= repeats:
         record['scheduled'] = None
         return ('skip', 'usage limit (%s) until %s again after %d scheduled wakes: the repeat cap is '
                 'reached; the ten-minute tick takes over' % (limit.get('kind'), stamp(limit['reset_at']), repeats))
-    fire_at = limit['reset_at'] + margin_seconds(config)
+    fire_at = max(limit['reset_at'] + margin_seconds(config), at + 60)
     current = record.get('scheduled') or {}
     if current.get('at') and abs(current['at'] - fire_at) < 30:
         return None
@@ -588,7 +777,10 @@ def harness_process():
 
     The start time guards against a reused process id: a record whose process
     is gone, or whose id now names another process, belongs to a dead session.
+    A record whose process could not be found is never typed into (see
+    select_record). SQUAD_HARNESS_COMM names another process, for tests.
     """
+    wanted = os.environ.get('SQUAD_HARNESS_COMM') or 'claude'
     pid = os.getppid()
     for _ in range(8):
         if pid <= 1:
@@ -599,15 +791,15 @@ def harness_process():
         except OSError:
             break
         fields = stat[stat.rfind(')') + 2:].split()
-        if comm == 'claude':
+        if comm == wanted:
             return pid, fields[19]
         pid = int(fields[1])
     return None, None
 
 
 def process_alive(pid, started):
-    if not pid:
-        return True
+    if not pid or not started:
+        return False
     try:
         stat = Path('/proc/%d/stat' % int(pid)).read_text()
     except (OSError, ValueError):
@@ -675,8 +867,6 @@ def apply_event(record, event, at):
             record['idle_prompt_at'] = at
         elif kind in ('permission_prompt', 'elicitation_dialog', 'elicitation_url_dialog'):
             record['dialog'] = {'kind': kind, 'at': at}
-        elif kind.startswith('quota_auto_resume'):
-            record['harness_resume'] = {'kind': kind, 'at': at}
     return record
 
 
@@ -762,15 +952,17 @@ def hold_in_force(config, at, tidy=True):
     """The hold, or None. A hold whose end time has passed lapses and is removed.
 
     A file that is empty or not JSON is a hold set by hand ("touch
-    conductor.hold"): it is in force until somebody removes it.
+    conductor.hold"): it is in force until somebody removes it. A hold that
+    cannot be read, or whose end time is not a number, is in force too (it
+    fails closed) and says so in its reason, which every skip line logs.
     """
     path = hold_path(config)
-    if not path.exists():
+    if not path.exists() and not path.is_symlink():
         return None
     try:
         text = path.read_text()
-    except OSError:
-        return {'reason': 'the hold file exists but cannot be read', 'until': None}
+    except (OSError, UnicodeDecodeError):
+        return {'reason': 'the hold file exists but cannot be read, so it counts as in force', 'until': None}
     try:
         hold = json.loads(text) if text.strip() else None
     except ValueError:
@@ -778,13 +970,26 @@ def hold_in_force(config, at, tidy=True):
     if not isinstance(hold, dict):
         return {'reason': text.strip().splitlines()[0][:200] if text.strip() else
                 'set by hand, no reason given', 'until': None}
+    reason = hold.get('reason')
+    reason = str(reason).replace('\n', ' ')[:300] if reason else 'no reason given'
     until = hold.get('until')
-    if until and at >= float(until):
+    if until is None or until == '':
+        return {'reason': reason, 'until': None}
+    if isinstance(until, bool) or not isinstance(until, (int, float, str)):
+        until = None
+    else:
+        try:
+            until = float(until)
+        except ValueError:
+            until = None
+    if until is None or until != until or until in (float('inf'), float('-inf')):
+        return {'reason': '%s; the hold file\'s end time cannot be read, so it counts as in force until '
+                'released' % reason, 'until': None}
+    if at >= until:
         if tidy:
             path.unlink(missing_ok=True)
         return None
-    hold.setdefault('reason', 'no reason given')
-    return hold
+    return {'reason': reason, 'until': until}
 
 
 def describe_hold(hold):
@@ -812,7 +1017,10 @@ def cmd_hold(args):
     hold = {'reason': reason[:300], 'until': until, 'set_at': at}
     write_json(hold_path(config), hold)
     print('hold: %s' % describe_hold(hold))
-    print('The conductor neither starts, schedules nor wakes a session while it is in force. '
+    cancelled = cancel_pending(config)
+    if cancelled:
+        print('%d pending scheduled wake(s) cancelled.' % cancelled)
+    print('The conductor neither starts, schedules, fires nor wakes a session while it is in force. '
           'Release it with squad.sh release.')
     return 0
 
@@ -830,10 +1038,15 @@ def cmd_release(_args):
 
 def cmd_hold_status(_args):
     """One line for squad.sh settings; exit 0 when a hold is in force."""
-    config = load_settings()
-    hold = hold_in_force(config, now(), tidy=False)
-    if hold:
-        print(describe_hold(hold))
+    try:
+        config = load_settings()
+        hold = hold_in_force(config, now(), tidy=False)
+        line = describe_hold(hold) if hold else None
+    except Exception as error:  # noqa: BLE001 -- any failure here must hold, not release
+        print('the hold could not be read (%s), so it counts as in force' % type(error).__name__)
+        return 0
+    if line:
+        print(line)
         return 0
     print('none')
     return 1
@@ -895,38 +1108,65 @@ def classify_screen(dump):
     Claude Code's terminal interface, which is not a documented contract, so
     anything not recognised stops the wake.
     """
+    state, detail, _typed = read_screen(dump)
+    return state, detail
+
+
+def read_screen(dump):
+    """classify_screen, plus the text the input box holds ('' when none)."""
     lines = dump.replace('\r', '').split('\n')
     plain = [visible(line)[0] for line in lines]
     while plain and not plain[-1].strip():
         plain.pop()
     if not plain:
-        return 'unknown', 'the pane is blank'
+        return 'unknown', 'the pane is blank', ''
     tail = '\n'.join(plain[-40:])
     if 'esc to interrupt' in tail.lower():
-        return 'busy', 'the pane shows a turn running (esc to interrupt)'
+        return 'busy', 'the pane shows a turn running (esc to interrupt)', box_text(lines, plain)
     if re.search(r'Usage limit reached|Continuing automatically at|Continuing shortly', tail):
-        return 'limit', 'the pane shows the harness waiting for a usage limit to reset'
-    # The input box: a rule, a line that starts with the prompt sign, any
-    # continuation lines, then another rule. The last such box is the live one.
-    box = None
+        return 'limit', 'the pane shows the harness waiting for a usage limit to reset', box_text(lines, plain)
+    box = input_box(plain)
+    if box is None:
+        return 'dialog', 'no empty input prompt is visible: a dialog, a menu or another program may be in front', ''
+    if any(re.match(r'\s*❯?\s*\d+\.\s', plain[j]) for j in range(box[0], box[1])):
+        return 'dialog', 'the prompt area shows numbered choices: a dialog is open', ''
+    typed = typed_in(lines, box)
+    if typed.strip():
+        return 'typed', 'the input prompt already holds typed text', typed
+    return 'idle', 'an empty input prompt', ''
+
+
+def input_box(plain):
+    """The input box: a rule, a line that starts with the prompt sign, any
+    continuation lines, then another rule. The last such box is the live one.
+    Returns (first line, closing rule) or None."""
     for index in range(len(plain) - 1, 0, -1):
         if plain[index].lstrip().startswith('❯') and is_rule(plain[index - 1]):
             end = next((j for j in range(index + 1, min(len(plain), index + 30)) if is_rule(plain[j])), None)
             if end is not None:
-                box = (index, end)
-                break
-    if box is None:
-        return 'dialog', 'no empty input prompt is visible: a dialog, a menu or another program may be in front'
-    if any(re.match(r'\s*❯?\s*\d+\.\s', plain[j]) for j in range(box[0], box[1])):
-        return 'dialog', 'the prompt area shows numbered choices: a dialog is open'
+                return index, end
+    return None
+
+
+def typed_in(lines, box):
+    """The text drawn in the input box, without dim placeholder characters."""
     typed = ''
     for j in range(box[0], box[1]):
         text, dims = visible(lines[j])
         start = text.find('❯') + 1 if j == box[0] else 0
         typed += ''.join(char for char, dim in zip(text[start:], dims[start:]) if not dim)
-    if typed.strip():
-        return 'typed', 'the input prompt already holds typed text'
-    return 'idle', 'an empty input prompt'
+    return typed
+
+
+def box_text(lines, plain):
+    box = input_box(plain)
+    return typed_in(lines, box) if box else ''
+
+
+def same_text(shown, text):
+    """Whether the input box shows exactly `text`, allowing for line wrapping."""
+    squash = lambda value: re.sub(r'\s+', '', value)  # noqa: E731
+    return bool(text) and squash(shown) == squash(text)
 
 
 # --- zellij -------------------------------------------------------------------
@@ -945,18 +1185,51 @@ def tab_panes(session, tab):
     return [p for p in panes if p.get('tab_name') == tab and not p.get('is_plugin') and not p.get('exited')]
 
 
-def screen(session, pane):
-    out = zellij(session, 'dump-screen', '--ansi', '--pane-id', 'terminal_%s' % pane)
+def screen_read(session, pane):
+    """(state, detail, text in the input box) of the pane."""
+    try:
+        out = zellij(session, 'dump-screen', '--ansi', '--pane-id', 'terminal_%s' % pane)
+    except (OSError, subprocess.TimeoutExpired):
+        return 'unknown', 'the pane could not be read', ''
     if out.returncode != 0:
-        return 'unknown', 'the pane could not be read'
-    return classify_screen(out.stdout)
+        return 'unknown', 'the pane could not be read', ''
+    return read_screen(out.stdout)
+
+
+def screen(session, pane):
+    state, detail, _typed = screen_read(session, pane)
+    return state, detail
+
+
+class ScreenChanged(Exception):
+    """The pane no longer showed the pasted text alone after the paste."""
 
 
 def type_into(session, pane, text):
+    """Paste the text, check the pane again, and only then press Enter.
+
+    The order is: paste, pause, read the pane, press Enter at once. Enter is
+    pressed only when that read shows the input box holding exactly the
+    pasted text, with no dialog, menu or running turn in front. Otherwise no
+    key at all is sent (not Enter, not anything to clear the box), because
+    keys sent into a screen that is not understood could answer a dialog.
+    The remaining window is the time between that read and the Enter key
+    reaching the pane, one zellij call; see the security note in the guide.
+    """
     pane_id = 'terminal_%s' % pane
     if zellij(session, 'paste', '--pane-id', pane_id, text).returncode != 0:
         raise RuntimeError('zellij could not paste into %s' % pane_id)
     time.sleep(env_seconds('SQUAD_CONDUCTOR_TYPE_PAUSE', 0.5))
+    state, detail, shown = screen_read(session, pane)
+    if state != 'typed' or not same_text(shown, text):
+        if same_text(shown, text):
+            left = 'the pasted text was left in the input box, unsubmitted'
+        elif text and re.sub(r'\s+', '', text) in re.sub(r'\s+', '', shown):
+            left = 'the pasted text was left in the input box beside other text, unsubmitted'
+        else:
+            left = 'the pasted text is not in the input box as pasted'
+        raise ScreenChanged('screen changed after paste: %s; %s; no key was pressed' % (detail if state != 'typed'
+                            else 'the input box holds other text', left))
     if zellij(session, 'send-keys', '--pane-id', pane_id, 'Enter').returncode != 0:
         raise RuntimeError('zellij could not press Enter in %s' % pane_id)
 
@@ -999,6 +1272,12 @@ def select_record(config, session, pane_ids):
     newest = max(records, key=lambda r: (r.get('started_at') or r.get('created_at') or 0, r.get('updated_at') or 0))
     if newest.get('ended_at'):
         return None, 'the newest activity record for the pane is of a session that ended at %s' % stamp(newest['ended_at'])
+    if not newest.get('harness_pid'):
+        # Fail closed: without the process the record cannot be tied to the
+        # session now in the pane, and the screen check alone only shows that
+        # some input box is there, not whose it is.
+        return None, ('the newest activity record for the pane names no harness process (the hooks could not '
+                      'find it), so it is not trusted for typing')
     if not process_alive(newest.get('harness_pid'), newest.get('harness_started')):
         return None, 'the newest activity record for the pane belongs to a harness process that is no longer running'
     return newest, ''
@@ -1024,7 +1303,11 @@ def record_path(config, record):
 
 
 def deliver(config, session, tab, record, text, dry_run, summary):
-    """Read the board and the pane, then type. Returns (outcome, reason, typed)."""
+    """Read the board and the pane, then type. Returns (outcome, reason, typed).
+
+    `typed` is True when the message was entered, 'pasted' when it was pasted
+    but Enter was withheld because the screen changed, and False otherwise.
+    """
     script_dir = Path(__file__).resolve().parent
     try:
         in_progress = count_in_progress(board_items(script_dir), config.get('status_field') or 'Status')
@@ -1041,6 +1324,8 @@ def deliver(config, session, tab, record, text, dry_run, summary):
         return 'dry-run', 'would type the resume message into pane %s of tab %r: %s' % (pane, tab, summary), False
     try:
         type_into(session, pane, text)
+    except ScreenChanged as error:
+        return 'failed', '%s; %s' % (error, summary), 'pasted'
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
         return 'failed', '%s; %s' % (summary, error), False
     time.sleep(env_seconds('SQUAD_CONDUCTOR_VERIFY_PAUSE', 2))
@@ -1050,6 +1335,11 @@ def deliver(config, session, tab, record, text, dry_run, summary):
     return 'wake', '%s; resume message typed into pane %s of tab %r' % (summary, pane, tab), True
 
 
+def cancelled_note(config):
+    count = cancel_pending(config)
+    return '; %d pending scheduled wake(s) cancelled' % count if count else ''
+
+
 def preflight(config, session, tab, at, alive_for=None):
     """The checks every wake shares. Returns (record, text, steps) or a skip."""
     alive = 'a tab named %r is open in session %r' % (tab, session)
@@ -1057,9 +1347,9 @@ def preflight(config, session, tab, at, alive_for=None):
         alive += ', seen alive for %ss' % alive_for
     hold = hold_in_force(config, at)
     if hold:
-        return ('skip', 'hold: %s' % describe_hold(hold))
+        return ('skip', 'hold: %s%s' % (describe_hold(hold), cancelled_note(config)))
     if not wake_enabled(config):
-        return ('skip', 'session alive: %s; waking is off in the settings' % alive)
+        return ('skip', 'session alive: %s; waking is off in the settings%s' % (alive, cancelled_note(config)))
     steps = after_minutes(config)
     if steps is None:
         return ('skip', 'session alive: conductor_wake_after_minutes cannot be read; no wake is sent')
@@ -1088,7 +1378,10 @@ def fire(config, session_id, dry_run=False, at=None):
     session, tab = conductor_session(config), conductor_tab(config)
     checked = preflight(config, session, tab, at)
     if len(checked) == 2:
-        return checked
+        outcome, reason = checked
+        if reason.startswith('hold: ') or 'waking is off' in reason:
+            reason = 'scheduled wake does nothing: ' + reason
+        return outcome, reason
     record, text, _steps = checked
     if record.get('session_id') != session_id:
         return 'skip', ('scheduled wake for a session that is no longer the one in tab %r; the tick '
@@ -1096,7 +1389,7 @@ def fire(config, session_id, dry_run=False, at=None):
     path = record_path(config, record)
     scheduled = record.get('scheduled') or {}
     limit = record.get('limit') or {}
-    if limit.get('reset_at') and limit['reset_at'] > at:
+    if reset_ahead(limit, at):
         return 'skip', 'scheduled wake: the usage limit now resets at %s, a later wake is due' % stamp(limit['reset_at'])
     summary = 'scheduled wake after the %s limit reset (source %s)' % (
         scheduled.get('kind') or limit.get('kind') or 'usage', scheduled.get('source') or limit.get('source'))
@@ -1107,19 +1400,21 @@ def fire(config, session_id, dry_run=False, at=None):
         outcome, reason, typed = deliver(config, session, tab, record, text, dry_run, summary)
     with Locked(path):
         record = read_json(path, record) or record
-        if typed:
+        if typed is True:
             record['scheduled'] = None
             record['limit_wakes'] = record.get('limit_wakes', 0) + 1
-        elif outcome == 'busy' and not dry_run:
+        elif (outcome == 'busy' or typed == 'pasted') and not dry_run:
             defers = (record.get('scheduled') or {}).get('defers', 0) + 1
             if defers > MAX_DEFERS:
                 record['scheduled'] = None
-                outcome, reason = 'skip', '%s; given up after %d deferrals, the tick takes over' % (reason, MAX_DEFERS)
+                outcome, reason = ('failed' if typed == 'pasted' else 'skip',
+                                   '%s; given up after %d deferrals, the tick takes over' % (reason, MAX_DEFERS))
             else:
                 again = at + DEFER_SECONDS
                 unit = schedule(config, record, again, scheduled.get('source') or 'deferral')
                 record['scheduled'] = dict(scheduled, at=again, unit=unit, defers=defers)
-                outcome, reason = 'skip', '%s; deferred to %s (%d of %d)' % (reason, stamp(again), defers, MAX_DEFERS)
+                outcome, reason = ('failed' if typed == 'pasted' else 'skip',
+                                   '%s; deferred to %s (%d of %d)' % (reason, stamp(again), defers, MAX_DEFERS))
         elif not dry_run:
             record['scheduled'] = None
         write_json(path, record)
@@ -1145,6 +1440,11 @@ def decide(record, wakes, at, steps):
     Returns (outcome, reason, wake_number); outcome is skip, fire or wake.
     """
     scheduled = record.get('scheduled') or {}
+    if scheduled.get('at') and not isinstance(scheduled['at'], (int, float)) or \
+            isinstance(scheduled.get('at'), (int, float)) and scheduled['at'] > at + RESET_AHEAD + 86400:
+        # A pending wake further ahead than any reset can be is not one this
+        # code made; it must not silence the backstop.
+        scheduled = {}
     if scheduled.get('at'):
         late = at - scheduled['at']
         grace = 300 if scheduled.get('unit') else 0
@@ -1153,7 +1453,7 @@ def decide(record, wakes, at, steps):
                 stamp(scheduled['at']), scheduled.get('source')), 0
         return 'fire', 'the scheduled wake at %s has not fired' % stamp(scheduled['at']), 0
     limit = record.get('limit') or {}
-    if limit.get('reset_at') and limit['reset_at'] > at:
+    if reset_ahead(limit, at):
         return 'skip', 'session alive: usage limit (%s) until %s; no wake before the reset' % (
             limit.get('kind'), stamp(limit['reset_at'])), 0
     busy = busy_reason(record, at)
@@ -1197,6 +1497,8 @@ def tick(args):
     summary = 'wake %d of %d: %s' % (number, len(steps), reason)
     outcome, reason, typed = deliver(config, session, tab, record, text, args.dry_run, summary)
     if typed:
+        # A paste whose Enter was withheld counts towards the cap too, so a
+        # screen that keeps changing cannot draw an endless series of pastes.
         write_json(wakes_path(config), {'session_id': record.get('session_id'), 'count': number, 'last_at': at,
                                         'first_at': wakes.get('first_at') or at})
     return ('skip' if outcome == 'busy' else outcome), reason

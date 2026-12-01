@@ -234,8 +234,15 @@ fi
 
 # --- 3. the hold ------------------------------------------------------------
 
-if hold="$(python3 "$WAKE" hold-status 2>/dev/null)"; then
+# hold-status exits 0 for a hold in force and 1 for none. Anything else (it
+# crashed, or python3 is missing) counts as a hold: an unreadable hold fails
+# closed rather than letting a session start.
+hold="$(python3 "$WAKE" hold-status 2>/dev/null)"
+hold_rc=$?
+if [ "$hold_rc" -eq 0 ]; then
   skip "hold: $hold"
+elif [ "$hold_rc" -ne 1 ]; then
+  skip "hold: the hold could not be read (hold-status exited $hold_rc), so it counts as in force"
 fi
 
 # --- 4. the quota -----------------------------------------------------------

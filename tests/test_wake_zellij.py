@@ -21,24 +21,41 @@ ROOT = Path(__file__).resolve().parents[1]
 WAKE = ROOT / 'plugins/claude-code/squad/scripts/wake.py'
 
 STAND_IN = r'''#!/usr/bin/env python3
-"""Draws an input box like the harness and records every line it receives."""
-import json, os, signal, subprocess, sys, time
+"""Draws an input box like the harness, shows what is typed inside it, and
+records every line it receives when Enter is pressed."""
+import json, os, shutil, signal, subprocess, sys, termios, tty
 base = os.environ['WAKE_FIXTURE']
+comm = open('/proc/self/comm').read().strip()
 def hook(name, **fields):
     event = {'session_id': 'fixture-session', 'hook_event_name': name, **fields}
-    subprocess.run([sys.executable, os.environ['WAKE_SCRIPT'], 'hook'], input=json.dumps(event), text=True)
+    subprocess.run([sys.executable, os.environ['WAKE_SCRIPT'], 'hook'], input=json.dumps(event), text=True,
+                   env={**os.environ, 'SQUAD_HARNESS_COMM': comm})
+buffer = ''
 def box(*_):
-    sys.stdout.write('\x1b[2J\x1b[H' + 'stand-in harness\n' + '─' * 60 + '\n❯ \n' + '─' * 60 + '\n\x1b[2A\x1b[3G')
+    width = max(20, shutil.get_terminal_size((80, 24)).columns - 4)
+    rows = [buffer[i:i + width] for i in range(0, len(buffer), width)] or ['']
+    body = '\r\n'.join(('\u276f ' if i == 0 else '  ') + row for i, row in enumerate(rows))
+    # The terminal is raw, so every line ends with a carriage return too.
+    sys.stdout.write('\x1b[2J\x1b[H' + 'stand-in harness\r\n' + '\u2500' * 60 + '\r\n' + body + '\r\n'
+                     + '\u2500' * 60 + '\r\n')
     sys.stdout.flush()
 signal.signal(signal.SIGWINCH, box)
 hook('SessionStart', source='startup')
 hook('UserPromptSubmit', prompt='first task')
 hook('Stop', background_tasks=[], session_crons=[])
+tty.setraw(sys.stdin.fileno(), termios.TCSANOW)
 box()
-for line in sys.stdin:
-    text = line.replace('\x1b[200~', '').replace('\x1b[201~', '').rstrip('\n')
-    with open(os.path.join(base, 'received.jsonl'), 'a') as out:
-        out.write(json.dumps(text) + '\n')
+while True:
+    char = os.read(sys.stdin.fileno(), 4096).decode('utf-8', 'replace')
+    if not char:
+        break
+    for c in char.replace('\x1b[200~', '').replace('\x1b[201~', ''):
+        if c in '\r\n':
+            with open(os.path.join(base, 'received.jsonl'), 'a') as out:
+                out.write(json.dumps(buffer) + '\n')
+            buffer = ''
+        elif c >= ' ':
+            buffer += c
     box()
 '''
 
@@ -102,6 +119,11 @@ class ZellijWake(unittest.TestCase):
             finally:
                 if client:
                     client.terminate()
+                    try:
+                        client.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        client.kill()
+                        client.wait(timeout=10)
                 subprocess.run(['zellij', 'kill-session', session], env=env, capture_output=True, timeout=15)
                 subprocess.run(['zellij', 'delete-session', '--force', session], env=env, capture_output=True,
                                timeout=15)

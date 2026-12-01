@@ -546,6 +546,14 @@ out="$(conductor env SQUAD_CONDUCTOR_QUOTA=run \
 check_contains "conductor: the hold file stops it" "$out" "hold: set by hand"
 rm -f "$CONDUCTOR_STATE/conductor.hold"
 
+# A hold whose end time is not a number fails closed: it still stops a start.
+printf '{"reason": "release freeze", "until": "soon"}\n' > "$CONDUCTOR_STATE/conductor.hold"
+out="$(conductor env SQUAD_CONDUCTOR_QUOTA=run \
+  SQUAD_CONDUCTOR_HANDOVER="$(handover_with 'do a thing')")"
+check_contains "conductor: a malformed hold still stops it" "$out" "counts as in force"
+check_absent   "conductor: and starts nothing"              "$(cat "$FAKE_ZELLIJ_LOG")" "new-tab"
+rm -f "$CONDUCTOR_STATE/conductor.hold"
+
 # A hold set with squad.sh carries its reason into the log, is shown by
 # settings, and stops a live session being woken as well as a new one starting.
 (cd "$REPOA" && SQUAD_SETTINGS="$REPOA/.claude/squad.local.md" SQUAD_SCRATCH_ROOT="$CONDUCTOR_STATE" \
