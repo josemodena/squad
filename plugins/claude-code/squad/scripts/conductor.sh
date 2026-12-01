@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Start a Project Manager session when the quota allows and none is alive.
+# Start a Project Manager session when the quota allows and none is alive,
+# and wake one that is alive but idle while work is In progress.
 #
 # A systemd user timer runs this every ten minutes. It starts a session only
-# when all four things are true:
+# when all of these are true:
 #
 #   1. no session is alive: the terminal multiplexer holds no tab of the Chief
 #      of Staff's name;
@@ -10,21 +11,30 @@
 #   3. the newest hand-over comment on the current sprint issue lists a next
 #      action, which means anything other than the default "nothing recorded"
 #      text the hand-over writes when it is given none;
-#   4. the hold file is absent;
+#   4. no hold is in force;
 #   5. the last session it started left a hand-over behind, or an hour has
 #      passed since that start.
 #
+# When the tab is alive, wake.py decides instead: skip with the reason, or
+# wake. A usage limit is handled by one wake that the session's own hooks
+# schedule for just after the reset (a one-shot systemd timer that runs this
+# script with --scheduled); the tick is the backstop for an idle session whose
+# reset time could not be read or that stopped for any other reason. See
+# wake.py for the conditions.
+#
 # It never starts a second session while one is alive and it never kills one.
-# Every run writes one line to the log saying what it decided and why, so a
-# session that did not start can always be explained afterwards.
+# Every run writes exactly one line to the log saying what it decided and why,
+# so a session that did not start or was not woken can always be explained.
 #
 # Nothing here knows a project. The multiplexer session, the tab name, the
 # harness command, the quota command, the scratch root and the sprint issue all
 # come from .claude/squad.local.md or from the other Squad scripts.
 #
 # Options:
-#   --issue <n>   the sprint issue to read, instead of the current one
-#   --dry-run     decide and log, but start nothing
+#   --issue <n>         the sprint issue to read, instead of the current one
+#   --dry-run           decide and log, but start or type nothing
+#   --scheduled <id>    the one-shot wake after a usage-limit reset, for the
+#                       harness session with that id
 #
 # Environment, for tests and for a hold:
 #   SQUAD_PROJECT_DIR           the project whose settings to read; the timer
@@ -48,19 +58,23 @@ usage() {
   cat >&2 <<'USAGE'
 Usage:
   conductor.sh [--issue <number>] [--dry-run]
+  conductor.sh --scheduled <session-id> [--dry-run]
 
-  --issue     the sprint issue to read; without it, the current sprint issue
-  --dry-run   decide and log, but start nothing
+  --issue       the sprint issue to read; without it, the current sprint issue
+  --dry-run     decide and log, but start or type nothing
+  --scheduled   the one wake after a usage-limit reset (the timer runs it)
 USAGE
   exit 1
 }
 
 issue_number=""
 dry_run=0
+scheduled=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --issue)   issue_number="${2:-}"; [ -n "$issue_number" ] || usage; shift 2 ;;
     --dry-run) dry_run=1; shift ;;
+    --scheduled) scheduled="${2:-}"; [ -n "$scheduled" ] || usage; shift 2 ;;
     -h|--help) usage ;;
     *) squad_die "Unknown option '$1'." ;;
   esac
@@ -81,7 +95,7 @@ STATE_DIR="$SQUAD_SCRATCH_ROOT"
 LOG="${SQUAD_CONDUCTOR_LOG:-$STATE_DIR/conductor.log}"
 LOCK="$STATE_DIR/conductor.lock"
 STAMP="$STATE_DIR/conductor.started"
-HOLD="$STATE_DIR/conductor.hold"
+WAKE="$SCRIPT_DIR/wake.py"
 ALIVE_SINCE="$STATE_DIR/conductor.alive_since"
 COOLDOWN="${SQUAD_CONDUCTOR_COOLDOWN:-120}"
 BACKOFF="${SQUAD_CONDUCTOR_BACKOFF:-3600}"
@@ -96,13 +110,37 @@ log() {
 # mark the service failed and stop being useful as a record.
 skip() { log skip "$1"; exit 0; }
 
+# wake.py prints one line, "<outcome><TAB><reason>". Log it as it is.
+log_wake_line() {
+  local line="$1" outcome reason
+  outcome="${line%%$'\t'*}"
+  reason="${line#*$'\t'}"
+  [ -n "$outcome" ] && [ "$outcome" != "$line" ] || { log skip "$2"; return; }
+  log "$outcome" "$reason"
+}
+
 # --- one run at a time ------------------------------------------------------
 
 # The lock is held for the whole run. A second run that cannot take it says so
 # and leaves; it never waits, because the timer will come round again.
 if command -v flock >/dev/null 2>&1; then
   exec 9>"$LOCK"
-  flock -n 9 || skip "lock held: another conductor run is in progress"
+  if [ -n "$scheduled" ]; then
+    # A scheduled wake has one chance; it waits for a tick to finish.
+    flock -w 120 9 || skip "lock held: the scheduled wake could not run beside another conductor run"
+  else
+    flock -n 9 || skip "lock held: another conductor run is in progress"
+  fi
+fi
+
+# --- the scheduled wake -----------------------------------------------------
+
+if [ -n "$scheduled" ]; then
+  extra=()
+  [ "$dry_run" -eq 0 ] || extra=(--dry-run)
+  line="$(python3 "$WAKE" fire "$scheduled" "${extra[@]}" 2>/dev/null)"
+  log_wake_line "$line" "scheduled wake: wake.py could not decide"
+  exit 0
 fi
 
 # --- 1. is a session already alive? ----------------------------------------
@@ -164,7 +202,12 @@ if session_exists && tab_alive; then
     (*[!0-9]*|'') first_seen="$now"; printf '%s\n' "$now" >"$ALIVE_SINCE" ;;
   esac
   age=$(( now - first_seen ))
-  skip "session alive: a tab named '$TAB' is open in session '$SESSION', seen alive for ${age}s"
+  alive_line="session alive: a tab named '$TAB' is open in session '$SESSION', seen alive for ${age}s"
+  extra=()
+  [ "$dry_run" -eq 0 ] || extra=(--dry-run)
+  line="$(python3 "$WAKE" tick --session "$SESSION" --tab "$TAB" --alive-for "$age" "${extra[@]}" 2>/dev/null)"
+  log_wake_line "$line" "$alive_line; wake.py could not decide"
+  exit 0
 else
   rm -f "$ALIVE_SINCE" 2>/dev/null || true
 fi
@@ -191,8 +234,15 @@ fi
 
 # --- 3. the hold ------------------------------------------------------------
 
-if [ -e "$HOLD" ]; then
-  skip "held: $HOLD exists; remove it to let the conductor start sessions"
+# hold-status exits 0 for a hold in force and 1 for none. Anything else (it
+# crashed, or python3 is missing) counts as a hold: an unreadable hold fails
+# closed rather than letting a session start.
+hold="$(python3 "$WAKE" hold-status 2>/dev/null)"
+hold_rc=$?
+if [ "$hold_rc" -eq 0 ]; then
+  skip "hold: $hold"
+elif [ "$hold_rc" -ne 1 ]; then
+  skip "hold: the hold could not be read (hold-status exited $hold_rc), so it counts as in force"
 fi
 
 # --- 4. the quota -----------------------------------------------------------
@@ -212,7 +262,7 @@ verdict="$(quota_verdict)"
 [ "$verdict" = "run" ] || skip "quota: $verdict"
 
 if [ "$SQUAD_CONTINUATION_MODE" = native ]; then
-  recovery="$(bash "$SCRIPT_DIR/runtime.sh" wake 2>>"$LOG")" || skip "runtime recovery unreadable"
+  recovery="$(bash "$SCRIPT_DIR/runtime.sh" wake 2>/dev/null)" || skip "runtime recovery unreadable"
   [ "$(printf '%s' "$recovery" | jq -r '.ready')" = true ] || skip "no durable recovery work"
 else
 # --- 5. the sprint issue and its newest hand-over ---------------------------
@@ -277,7 +327,7 @@ if ! session_exists; then
     sleep 1
   done
   session_exists_quiet || { log failed "session '$SESSION' does not exist and could not be created"; exit 1; }
-  log created "session '$SESSION' created detached"
+  created="session '$SESSION' created detached; "
 fi
 
 date -u +%s >"$STAMP"
@@ -285,8 +335,8 @@ date -u +%s >"$STAMP"
 # Use exactly the same project-scoped PM record as an interactive squad start.
 # The launcher focuses a live tab or resumes its captured native session.
 if result="$(SQUAD_MEETING_ZELLIJ_SESSION="$SESSION" bash "$SCRIPT_DIR/start.sh" delivery 2>&1)"; then
-  log started "$result"
+  log started "${created:-}$result"
 else
-  log failed "$result"
+  log failed "${created:-}$result"
   exit 1
 fi

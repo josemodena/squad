@@ -39,6 +39,8 @@ Usage:
   squad.sh board [--sprint "<name>"]
   squad.sh sprint-issue
   squad.sh quota-note <sprint-issue-number>
+  squad.sh hold "<reason>" [--until <time>]
+  squad.sh release
   squad.sh settings
 
 The tracks, the owners and the statuses come from .claude/squad.local.md.
@@ -237,6 +239,10 @@ cmd_settings() {
   printf 'effective policy: %s\n' "$(bash "$SCRIPT_DIR/runtime.sh" policy)"
   printf 'conductor:     tab %s in session %s, running %s\n' \
     "$SQUAD_CONDUCTOR_TAB" "$SQUAD_CONDUCTOR_SESSION" "$SQUAD_CONDUCTOR_COMMAND"
+  printf 'wake:          %s, backstop after %s minutes, %s minute(s) after a limit reset, at most %s scheduled repeats\n' \
+    "${SQUAD_CONDUCTOR_WAKE:-on}" "$(squad_list_inline "${SQUAD_CONDUCTOR_WAKE_AFTER_MINUTES:-15, 30, 60, 120}")" \
+    "${SQUAD_CONDUCTOR_WAKE_AFTER_RESET_MINUTES:-2}" "${SQUAD_CONDUCTOR_WAKE_LIMIT_REPEATS:-3}"
+  printf 'hold:          %s\n' "$(python3 "$SCRIPT_DIR/wake.py" hold-status 2>/dev/null || true)"
 }
 
 # The piece template's body without its front matter: Why, What, How.
@@ -622,6 +628,15 @@ cmd_quota_note() {
 }
 
 # --- dispatch ---------------------------------------------------------------
+
+# The hold needs neither GitHub nor the board: it is one file the conductor
+# reads, so it works when the network does not.
+case "${1:-}" in
+  hold|release)
+    squad_load_settings
+    cmd="$1"; shift
+    exec python3 "$SCRIPT_DIR/wake.py" "$cmd" "$@" ;;
+esac
 
 squad_require_gh
 squad_load_settings

@@ -543,8 +543,46 @@ check_contains "conductor: the default next-action text is no action" "$out" "re
 touch "$CONDUCTOR_STATE/conductor.hold"
 out="$(conductor env SQUAD_CONDUCTOR_QUOTA=run \
   SQUAD_CONDUCTOR_HANDOVER="$(handover_with 'do a thing')")"
-check_contains "conductor: the hold file stops it" "$out" "held:"
+check_contains "conductor: the hold file stops it" "$out" "hold: set by hand"
 rm -f "$CONDUCTOR_STATE/conductor.hold"
+
+# A hold whose end time is not a number fails closed: it still stops a start.
+printf '{"reason": "release freeze", "until": "soon"}\n' > "$CONDUCTOR_STATE/conductor.hold"
+out="$(conductor env SQUAD_CONDUCTOR_QUOTA=run \
+  SQUAD_CONDUCTOR_HANDOVER="$(handover_with 'do a thing')")"
+check_contains "conductor: a malformed hold still stops it" "$out" "counts as in force"
+check_absent   "conductor: and starts nothing"              "$(cat "$FAKE_ZELLIJ_LOG")" "new-tab"
+rm -f "$CONDUCTOR_STATE/conductor.hold"
+
+# A hold set with squad.sh carries its reason into the log, is shown by
+# settings, and stops a live session being woken as well as a new one starting.
+(cd "$REPOA" && SQUAD_SETTINGS="$REPOA/.claude/squad.local.md" SQUAD_SCRATCH_ROOT="$CONDUCTOR_STATE" \
+  bash "$SCRIPTS/squad.sh" hold "waiting for the decider" >/dev/null 2>&1)
+out="$(cd "$REPOA" && SQUAD_SETTINGS="$REPOA/.claude/squad.local.md" SQUAD_SCRATCH_ROOT="$CONDUCTOR_STATE" \
+  bash "$SCRIPTS/squad.sh" settings 2>&1)"
+check_contains "hold: settings shows it" "$out" "hold:          waiting for the decider (until released)"
+out="$(conductor env SQUAD_CONDUCTOR_QUOTA=run FAKE_ZELLIJ_TABS="a-person" \
+  SQUAD_CONDUCTOR_HANDOVER="$(handover_with 'do a thing')")"
+check_equal "conductor: a live session under a hold logs one line" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "1"
+check_contains "conductor: and that line is the hold" "$out" "skip    hold: waiting for the decider"
+(cd "$REPOA" && SQUAD_SETTINGS="$REPOA/.claude/squad.local.md" SQUAD_SCRATCH_ROOT="$CONDUCTOR_STATE" \
+  bash "$SCRIPTS/squad.sh" release >/dev/null 2>&1)
+check_absent "hold: release removes it" "$(ls "$CONDUCTOR_STATE")" "conductor.hold"
+
+# A live session the hooks have not reported on yet is never typed into.
+out="$(conductor env SQUAD_CONDUCTOR_QUOTA=run FAKE_ZELLIJ_TABS="a-person" \
+  SQUAD_CONDUCTOR_HANDOVER="$(handover_with 'do a thing')")"
+check_equal "conductor: a live session logs one line" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "1"
+check_absent "conductor: and types nothing" "$(cat "$FAKE_ZELLIJ_LOG")" "paste"
+
+# The one-shot wake for a session the conductor knows nothing about skips, in one line.
+: > "$CONDUCTOR_LOG"
+(cd "$REPOA" && SQUAD_SETTINGS="$REPOA/.claude/squad.local.md" SQUAD_SCRATCH_ROOT="$CONDUCTOR_STATE" \
+  SQUAD_CONDUCTOR_LOG="$CONDUCTOR_LOG" FAKE_ZELLIJ_TABS="a-person" \
+  bash "$SCRIPTS/conductor.sh" --scheduled no-such-session >/dev/null 2>&1)
+out="$(cat "$CONDUCTOR_LOG")"
+check_equal "conductor: a scheduled wake logs one line" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "1"
+check_contains "conductor: and starts nothing" "$out" "skip"
 
 if date -u -d '@0' '+%Y' >/dev/null 2>&1; then
   # A start that left no hand-over behind must not be repeated every ten minutes.
