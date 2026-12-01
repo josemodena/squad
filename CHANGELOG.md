@@ -19,7 +19,10 @@ The conductor wakes an open but idle Project Manager session (Claude Code).
   with `error: rate_limit`, the transcript's API-error entry (recognised by its
   fields, read for its structured reset time) and the harness's notification
   of an agent that failed on the limit, in its fixed form, read only from an
-  entry the harness marks with `origin.kind: task-notification`. Assistant
+  entry the harness marks with `origin.kind: task-notification`, holding
+  exactly one `" failed: ` and one pair of summary tags, and read only after
+  that `" failed: `, so the agent's model-written description cannot supply a
+  reset. Assistant
   text, prompts (typed, pasted or queued), the queue's own records, tool
   inputs and tool results are never read for one. A reset more
   than five minutes past or eight days ahead is rejected and does not silence
@@ -32,8 +35,9 @@ The conductor wakes an open but idle Project Manager session (Claude Code).
 - The text is typed by zellij pane id, so focus and the current tab never
   change, and only when the pane passes a layout test that fails closed:
   exactly one input box, empty, last on the screen with at most four status
-  lines below it, and no numbered choices or other known dialog marker in it
-  or in the last 40 lines outside it. After the paste the pane is read again
+  lines below it, no numbered line in it or below it, no numbered line with
+  the selector arrow in the last 40 lines above it, and no menu hint, `(y/n)`
+  or permission words around it. After the paste the pane is read again
   and Enter is pressed only if the same test passes and the box holds exactly
   the pasted text; otherwise no key is sent and the log says `screen changed
   after paste`. Two windows of one zellij call each remain (before the paste,

@@ -511,13 +511,42 @@ ANCHORED_NOTICE = re.compile(r"(?:API Error: )?(?P<notice>You've hit your [A-Za-
 
 # The harness's own notification of a failed agent, read from its start: the
 # task-id, tool-use-id and output-file elements, the failed status, then a
-# summary that says the agent failed on the limit. The agent's description is
-# quoted and may hold no quote, newline or angle bracket, so it cannot fake the
-# rest of the line.
+# summary that opens with the agent's quoted description. The description is
+# written by the model that started the agent and the harness does not escape
+# it, so it is never read: see failed_agent_notice.
 FAILED_AGENT = re.compile(
     r'<task-notification>\s*(?:<(?P<tag>task-id|tool-use-id|output-file)>[^<\n]*</(?P=tag)>\s*)*'
-    r'<status>failed</status>\s*<summary>Agent "[^"\n<]{0,200}" failed: (?:[A-Za-z ,]{0,80}: )?'
-    r"(?P<notice>You've hit your [A-Za-z0-9 -]{1,30}? limit\s*[·•|]\s*resets\s[^\n<]{1,160})</summary>")
+    r'<status>failed</status>\s*<summary>Agent "[^"\n<]{0,200}" failed: ')
+# The harness's reason, which is everything after the single '" failed: ' up
+# to the closing summary tag, must be the limit notice from its start,
+# optionally after a short prefix such as "Agent terminated early due to an
+# API error: ".
+FAILED_REASON = re.compile(r"(?:[A-Za-z ,]{0,80}: )?(?P<notice>You've hit your [A-Za-z0-9 -]{1,30}? limit"
+                           r"\s*[·•|]\s*resets\s[^\n<]{1,160})")
+FAILED_QUOTE = '" failed: '
+
+
+def failed_agent_notice(text):
+    """The limit notice in the harness's failed-agent notification, or None.
+
+    Accepted only when the whole notification holds exactly one '" failed: ',
+    exactly one opening and one closing summary tag, the head matches
+    FAILED_AGENT (so the one '" failed: ' is the harness's, right after the
+    quoted description), and the part after it up to the closing summary tag
+    matches FAILED_REASON in full. A description that carries a quote, a
+    second '" failed: ' or a summary tag is refused; a description that
+    carries the limit text without them sits before the harness's '" failed: '
+    and is never read.
+    """
+    text = (text or '').strip()
+    if text.count(FAILED_QUOTE) != 1 or text.count('<summary>') != 1 or text.count('</summary>') != 1:
+        return None
+    head = FAILED_AGENT.match(text)
+    if not head:
+        return None
+    reason = text[head.end():text.index('</summary>')]
+    match = FAILED_REASON.fullmatch(reason)
+    return match.group('notice') if match else None
 
 
 def anchored_notice(text, reference):
@@ -609,9 +638,9 @@ def limits_in_transcript(path, since, at):
             continue
         text = harness_notification(entry)
         if text:
-            match = FAILED_AGENT.match(text.strip())
-            if match:
-                notice = parse_notice(match.group('notice'), when) or {'kind': 'unknown', 'reset_at': None}
+            found_notice = failed_agent_notice(text)
+            if found_notice:
+                notice = parse_notice(found_notice, when) or {'kind': 'unknown', 'reset_at': None}
                 notice['source'] = 'transcript (failed agent notice)'
                 found.append(notice)
     return found
@@ -1157,12 +1186,18 @@ def classify_screen(dump):
 MAX_STATUS_LINES = 4
 # How far up from the bottom of the screen a dialog marker is looked for.
 DIALOG_SCAN_LINES = 40
+# A numbered line: inside the input box or below it, any such line is a
+# dialog's choices.
 NUMBERED_CHOICE = re.compile(r'\s*❯?\s*\d+\.\s')
-# Words the harness's dialogs and menus draw. Model output that happens to
-# hold one of them also stops the wake: when in doubt, no key is sent.
+# Above the box a reply may end in a numbered list, so there a numbered line
+# counts as a dialog only when the selector arrow comes before the number, as
+# the harness draws the focused choice. A reply that quotes a dialog verbatim,
+# arrow and all, also stops the wake: a safe false refusal.
+SELECTED_CHOICE = re.compile(r'\s*❯\s*\d+\.\s')
+# Words the harness's dialogs and menus draw, looked for above and below the
+# box. Model output that happens to hold one of them also stops the wake:
+# when in doubt, no key is sent.
 DIALOG_MARKERS = (
-    ('numbered choices', NUMBERED_CHOICE),
-    ('a question', re.compile(r'\bDo you want to\b|\bWould you like to\b', re.I)),
     ('a menu hint', re.compile(r'\bEsc to (?:cancel|go back|exit|close)\b|\bEnter to (?:confirm|select|continue|submit)'
                                r'\b|\bPress Enter\b|\bTab to amend\b|↑/↓|\bto navigate\b', re.I)),
     ('a yes or no prompt', re.compile(r'\((?:y/n|yes/no)\)|\[(?:y/n)\]', re.I)),
@@ -1170,10 +1205,16 @@ DIALOG_MARKERS = (
 )
 
 
-def dialog_marker(text):
-    """The name of the first dialog marker the line matches, or None."""
+def dialog_marker(text, below=False):
+    """The name of the first dialog marker the line matches, or None.
+
+    `below` says the line is below the input box, where any numbered line
+    counts; above it only a numbered line with the selector arrow does.
+    """
+    if (NUMBERED_CHOICE if below else SELECTED_CHOICE).match(text):
+        return 'numbered choices'
     for name, pattern in DIALOG_MARKERS:
-        if (pattern.match(text) if pattern is NUMBERED_CHOICE else pattern.search(text)):
+        if pattern.search(text):
             return name
     return None
 
@@ -1184,9 +1225,11 @@ def read_screen(dump):
     The input box counts only in the idle layout, and anything else fails
     closed as "dialog": exactly one box is visible; it is the last thing on
     the screen, with at most MAX_STATUS_LINES lines after its closing rule,
-    none of them a rule or a prompt line; no line inside it shows numbered
-    choices; and none of the last DIALOG_SCAN_LINES lines outside it shows a
-    dialog marker. The same test applies before the paste and after it.
+    none of them a rule, a prompt line or a numbered line; no line inside it
+    shows numbered choices; and none of the last DIALOG_SCAN_LINES lines
+    above it shows the selector arrow before a number, a menu hint, a yes or
+    no prompt or a permission choice (the same words refuse below it). The
+    same test applies before the paste and after it.
     """
     lines = dump.replace('\r', '').split('\n')
     plain = [visible(line)[0] for line in lines]
@@ -1220,9 +1263,11 @@ def read_screen(dump):
     for j in range(max(0, len(plain) - DIALOG_SCAN_LINES), len(plain)):
         if box[0] - 1 <= j <= box[1]:
             continue
-        marker = dialog_marker(plain[j])
+        below = j > box[1]
+        marker = dialog_marker(plain[j], below=below)
         if marker:
-            return 'dialog', 'a line outside the input box shows %s: a dialog or menu may be open' % marker, shown
+            return 'dialog', 'a line %s the input box shows %s: a dialog or menu may be open' % (
+                'below' if below else 'above', marker), shown
     if shown.strip():
         return 'typed', 'the input prompt already holds typed text', shown
     return 'idle', 'an empty input prompt', ''

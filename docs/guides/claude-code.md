@@ -88,13 +88,23 @@ only these three records are read for one:
    `task-notification`. Its summary must then have the fixed form
    `Agent "..." failed: ... You've hit your 5-hour limit · resets 5am (UTC)`;
    12- and 24-hour times, weekdays, dates and named time zones are read.
+   The quoted description is chosen by the model that started the agent and
+   reaches the summary unescaped, so the parse is anchored against it: the
+   whole notification must hold exactly one `" failed: `, one opening and one
+   closing summary tag, and the limit text and reset time are read only from
+   the harness's reason, the part after that `" failed: ` up to the closing
+   tag, which must be the notice from its start. A description that holds a
+   quote and `failed:` makes a second `" failed: ` and the notice is ignored;
+   one that holds the limit text without them sits before the harness's
+   `" failed: ` and is never read.
 
 Assistant text, prompts, tool inputs and tool results are never read for a
 limit, whatever they contain, so a fetched page or a model's reply that quotes
 a notice, or even a whole API-error record, changes nothing. A prompt a person
 types or pastes is written with `origin.kind: human` (or no origin), one they
 queue during a running turn as a `queue-operation` record and a
-`queued_command` attachment with `commandMode: prompt`, and a tool result as a
+`queued_command` attachment with `commandMode: prompt` and `origin.kind: human`,
+and a tool result as a
 `user` entry with list content and no origin; none of these is read, even when
 its text is a perfect copy of a notice. The queue's `queue-operation` records
 are never read at all, because they say nothing about where their text came
@@ -140,18 +150,21 @@ pastes only when the screen passes this layout test:
   continuation lines, a rule); two candidate boxes, such as a dialog's own
   text field above the prompt, stop the wake;
 - that box is the last thing on the screen: at most four status lines follow
-  its closing rule, none of them a rule or a `❯` line;
+  its closing rule, none of them a rule, a `❯` line or a numbered line
+  (`1. Yes`);
 - no line inside the box shows numbered choices (`❯ 1. Yes`, `2. No`);
-- none of the last 40 lines outside the box shows a dialog marker it knows:
-  numbered choices, `Do you want to` or `Would you like to`, `Esc to cancel`
-  and similar menu hints (`Enter to confirm`, `Press Enter`, `Tab to amend`,
-  `↑/↓`), `(y/n)`, or a permission choice such as `don't ask again`;
+- none of the last 40 lines above the box shows a numbered line with the
+  selector arrow before the number (`❯ 1. Yes`), and none of the last 40
+  lines above or below it shows `Esc to cancel` or a similar menu hint
+  (`Enter to confirm`, `Press Enter`, `Tab to amend`, `↑/↓`), `(y/n)`, or a
+  permission choice such as `don't ask again`;
 - the box is empty (a dimmed suggestion counts as empty).
 
-Anything else counts as a dialog and nothing is pasted. This fails closed on
-purpose: a model reply that ends with a numbered list, or asks "Do you want
-to...", within the last 40 lines also stops the wake, and the log says which
-line did. After the paste it reads the pane again and presses Enter at once,
+Anything else counts as a dialog and nothing is pasted, and the log says which
+line stopped it. A reply above the box that ends in a numbered list, a table,
+a code block holding `1. Yes` or a question in words passes, because a reply
+draws no selector arrow. A reply that quotes a dialog verbatim, arrow and all,
+stops the wake: a safe false refusal. After the paste it reads the pane again and presses Enter at once,
 only if the same layout test passes and the box holds exactly the pasted text.
 Otherwise it presses nothing at all, not even a key to clear the box, logs
 `failed  screen changed after paste: ...` (saying whether the text was left in
@@ -205,21 +218,31 @@ running, that a permission or question dialog was raised, that background tasks
 or scheduled wake-ups are due and that the harness reported a usage limit. From
 the screen it detects exactly what the layout test above lists: a running turn,
 the harness's own limit wait, a missing input box, more than one candidate box,
-a box with more than four lines below it, numbered choices inside the box, the
-listed dialog markers in the last 40 lines outside it, and typed text. It does
-not detect a dialog drawn without any of those markers and without disturbing
-the box (for example one placed higher than 40 lines from the bottom, or one
-in words it does not know), keystrokes a person is about to type, or anything
-that appears after its last read. A record whose harness process the hooks
+a box with more than four lines below it, a numbered line below the box,
+numbered choices inside it, a selected numbered choice or one of the listed
+words in the last 40 lines around it, and typed text. It does not detect a
+dialog drawn without any of those marks and without disturbing the box: buttons
+with no number (`[ Yes ]  [ No ]`), a free-text question with no hint, a short
+unnumbered menu below the box, a numbered menu above the box with no selector
+arrow, or one placed higher than 40 lines from the bottom. Nor does it see
+keystrokes a person is about to type, or anything that appears after its last
+read. The harness's feedback survey (`1: Bad  2: Fine ...`) above the box is
+not recognised either, which is harmless: the pasted text holds no digit and
+the survey takes no Enter. More than four status lines under the box (a tall
+custom status line, say) make every wake refuse; that is safe, and the log
+shows it as `the input box is not the last thing on the screen: N lines follow
+it`. A record whose harness process the hooks
 could not find is never used for typing: the screen check alone shows that an
 input box is there, not which session it belongs to.
 
 *The screen layout is not a contract.* The test reads Claude Code's terminal
 interface, which is not documented and can change in any release. A change it
 does not recognise makes the wake refuse to type and log why, which is safe but
-means no wake. After upgrading the harness, run the opt-in end-to-end test
-again (`SQUAD_TEST_ZELLIJ=1 python3 -m unittest tests.test_wake_zellij`) and
-check the log of the next real wake.
+means no wake. The check has not been exercised against every dialog the
+harness can draw, and it depends on the harness's layout. After upgrading the
+harness, run the opt-in end-to-end test again
+(`SQUAD_TEST_ZELLIJ=1 python3 -m unittest tests.test_wake_zellij`) and check
+the log of the next real wake.
 
 *The two race windows.* The screen can change after a read, and two windows
 remain:
