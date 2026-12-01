@@ -49,8 +49,12 @@ make more sense for ongoing projects.
 4. **The Project Manager** processes each result, updates tracking and merges only
    the reviewed commit through the guarded merge command.
 5. **The optional conductor** wakes an unavailable Project Manager when recovery is
-   needed and capacity is available. Normal subagent completion uses native
-   notifications. A user pause always takes precedence.
+   needed and capacity is available. On Claude Code it also wakes a session that
+   is open but idle while work is In progress: once, just after a usage-limit
+   reset, and otherwise as a bounded backstop, with a fixed message
+   ([details](docs/guides/claude-code.md#wake-an-idle-session)). Normal subagent
+   completion uses native notifications. A user pause or hold always takes
+   precedence.
 
 GitHub stores the plan and delivery status. Local durable records store execution
 ownership, worker identities, checkpoints and unhandled results. See the

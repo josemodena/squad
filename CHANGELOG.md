@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+## 0.8.0 — 2026-12-01
+
+The conductor wakes an open but idle Project Manager session (Claude Code).
+
+- A session whose tab is open but which sits idle while work is In progress is
+  woken with a fixed resume message, instead of being skipped as alive. Hooks
+  at every turn boundary keep a small activity record per session under
+  `<scratch_root>/conductor-sessions/`.
+- After a usage limit the wake is event-driven: when a turn, or an agent it
+  started, ends on the limit, the hook reads the reset time (from the hook
+  input, then the transcript's structured reset time or limit notice, then the
+  status-line usage reading) and schedules one one-shot systemd user timer for
+  a little after the reset. No wake is sent before it. A busy session defers it;
+  a wake that meets the limit again schedules the next, up to a cap.
+- The ten-minute tick is the backstop: it wakes only when no one-shot is
+  pending and no known reset is ahead, with a 15, 30, 60, 120 minute backoff and
+  a cap of four per idle period, never while a turn runs, a dialog waits, the
+  input holds typed text or nothing is In progress.
+- The text is typed by zellij pane id, so focus and the current tab never
+  change, and only after the pane shows an empty input prompt. It is the
+  plugin's constant or one settings line, restricted to plain prose
+  characters, and is never built from board or issue content.
+- `squad.sh hold "<reason>" [--until <time>]` and `squad.sh release` set and
+  clear a hold, which stops starting, scheduling and waking; `squad.sh
+  settings` shows it. An empty hand-made hold file still holds.
+- Every conductor run logs exactly one line, including the new `timer` and
+  `wake` outcomes; the session-created note joins the `started` line.
+- New settings: `conductor_wake`, `conductor_wake_after_minutes`,
+  `conductor_wake_after_reset_minutes`, `conductor_wake_limit_repeats`,
+  `conductor_wake_message`, `conductor_tab`.
+
 ## 0.7.0 — 2026-10-19
 
 The public release of 0.6.1 and 0.6.2, with the review cycle as the rule.
