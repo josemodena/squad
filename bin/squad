@@ -85,6 +85,24 @@ def select_harness(explicit):
          ('; both have project settings' if candidates else '; no project settings found'))
 
 
+def board_chat_on(settings):
+    """board_chat in the settings' front matter, as the Claude Code scripts read it."""
+    try:
+        lines = settings.read_text().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return False
+    value = ''
+    started = False
+    for line in lines:
+        if not started:
+            started = line.strip() == '---'
+        elif line.strip() in ('---', '...'):
+            break
+        elif match := re.match(r'board_chat[ \t]*:[ \t]*(\S*)', line):
+            value = match[1].strip('"\'').lower()
+    return value in ('on', 'true', 'yes', '1')
+
+
 def doctor(harness, args):
     if set(args) - {'--offline', '--recovery'}:
         fail('doctor accepts --offline and --recovery')
@@ -120,8 +138,14 @@ def doctor(harness, args):
         match = re.match(r'go(\d+)\.(\d+)', version)
         result(bool(match and tuple(map(int, match.groups())) >= (1, 23)), 'Go >= 1.23')
     settings = os.environ.get('SQUAD_SETTINGS')
-    found = Path(settings).is_file() if settings else any((p / HARNESS_DIR[harness] / 'squad.local.md').is_file() for p in (Path.cwd(), *Path.cwd().parents))
+    paths = [Path(settings)] if settings else [p / HARNESS_DIR[harness] / 'squad.local.md' for p in (Path.cwd(), *Path.cwd().parents)]
+    found = next((p for p in paths if p.is_file()), None)
     print(('OK   ' if found else 'NEXT ') + 'project settings' + ('' if found else ': invoke the Squad init skill in your harness'))
+    if harness == 'claude-code' and found and board_chat_on(found):
+        missing = [c for c in ('jq', 'flock') if shutil.which(c) is None]
+        result(not missing, 'board chat: jq and flock' if not missing else
+               'board chat is on, but ' + ' and '.join(missing) + ' is missing: every message shows and the work log '
+               'is not kept until it is installed (flock comes with util-linux)')
     if harness == 'claude-code':
         print('NOTE Claude quota needs a separate usage collector; see docs/reference/configuration.md')
     print('NOTE Model access, GitHub Project write permissions and live worker notifications need a project smoke test.')

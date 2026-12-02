@@ -55,6 +55,12 @@ questions, in order:
     `.squad/harness-version` and `.squad/harness-watchlist`, create both, and
     seed the watch list with what this project cares about. Leave them empty
     when the project does not want the review.
+13. **Board chat**: should the Project Manager show the Decider only labelled
+    messages (decisions, warnings, results, a daily status and answers) and
+    keep its routine notes in a work log? Propose "on" for a new project; see
+    [board chat](../../docs/board-chat.md) for the rule. When the project
+    already has a settings file, do not ask: an existing project stays off
+    until someone runs `squad board-chat on`.
 
 ### 3. Write the settings file
 

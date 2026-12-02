@@ -421,6 +421,10 @@ check_equal "hooks: PreCompact declares onFailure block" "$got" "block"
 # The board chat steer is advice to the summary: a failure must never block it.
 got="$(jq -r '[.hooks.PreCompact[].hooks[] | select(.command | test("/board-precompact[.]sh")) | .onFailure // "none"] | unique | join(",")' "$ROOT/hooks/hooks.json")"
 check_equal "hooks: the board chat PreCompact stays fail-open" "$got" "none"
+# Exactly these two, each in its own entry: a third hook or a merged entry would
+# change what the summary is told and whether a failure blocks.
+got="$(jq -r '[.hooks.PreCompact[] | [.hooks[].command | sub(".*/"; "")] | join("+")] | join(" ")' "$ROOT/hooks/hooks.json")"
+check_equal "hooks: PreCompact runs exactly pre-compact.sh and board-precompact.sh" "$got" "pre-compact.sh board-precompact.sh"
 for event in Stop SessionStart SessionEnd; do
   got="$(jq -r --arg e "$event" '[.hooks[$e][].hooks[].onFailure // "none"] | unique | join(",")' "$ROOT/hooks/hooks.json")"
   check_equal "hooks: $event stays fail-open" "$got" "none"

@@ -60,7 +60,13 @@ N_DUPLICATE='Your %label% message repeats one already shown today; send somethin
 N_SECOND='Your %label% message is the second DONE or STATUS shown today; keep to one a working day.'
 # --- end of what the model reads ----------------------------------------------
 
-CUES='decider|your decision|approve|need you|need from you|at risk|will miss|slip|overrun|security|exposed|confidential|legal'
+# Exception cues in a hidden note: wording addressed to the Decider, or one of
+# the few forecast phrases that are never routine. Whole words, any case, so
+# "approved", "security review passed" and "slipped past" are not cues.
+CUES="need (you|your [a-z-]+)|need from you|your (decision|approval|sign-off|go-ahead|call|answer|input)"
+CUES+="|(can|could|would|will|should|must|do) you|you (must|need|should|may want)|let you know"
+CUES+="|(tell|ask|warn|for) the decider|the decider (must|needs|should|has to|will want)"
+CUES+="|at risk|will miss|off track|over budget|(data|security) (breach|leak|incident)"
 
 # Fixtures set the clock through SQUAD_BOARD_NOW (epoch); nothing sets it in a
 # real session. Unset, EPOCHSECONDS loses its special meaning, so board_now
@@ -97,6 +103,9 @@ if board_safe_id "$pid"; then
 else
   pid=""
 fi
+# The mark outlives the turn file, so a later stop of the same prompt with no
+# prompt hook in between never blocks again; the prompt hook removes it.
+[ -n "$pid" ] && [ -e "$BOARD_TURN_DIR/$pid.blocked" ] && blocked=1
 no_block=0
 { [ "$active" = true ] || [ -z "$pid" ] || [ "$blocked" = 1 ]; } && no_block=1
 
@@ -166,7 +175,7 @@ result="$(jq -c "$BOARD_JQ"'
      | length > 0) as $unanswered
   # A labelled message hidden by a check is case 1 or 4, not a cue.
   | (if ($hidden | board_label) != "" then ""
-     else ([$hidden | match("\\b(" + $cues + ")"; "i").string] | first) // "" end) as $cue
+     else ([$hidden | match("\\b(" + $cues + ")\\b"; "i").string] | first) // "" end) as $cue
   # Notes only for messages shown since this turn last stopped, so none repeats.
   | (([$turn[] | .kind] | indices("turn") | last) // -1) as $seen
   | {unanswered: $unanswered, cue: $cue,
@@ -223,26 +232,37 @@ fi
 
 # --- case 5: the end-of-day STATUS and the quiet limit, from the log over days --
 log="$BOARD_LOG_DIR"
-day() { date -d "@$1" +%Y-%m-%d; }
-working() { [ "$(date -d "@$1" +%u)" -le 5 ]; }
+day() { printf '%(%Y-%m-%d)T' "$1"; }
+working() { local u; printf -v u '%(%u)T' "$1"; [ "$u" -le 5 ]; }
 files_from() {  # every day file from date $1 to $2 (default today), one per line
-  local d="$1" end="${2:-$today}" i=0
+  local d="$1" end="${2:-$today}" i=0 t
+  # Noon steps day by day across a change of clock; one date call in all.
+  t="$(date -d "$d 12:00" +%s 2>/dev/null)" || return 0
   while [[ ! "$d" > "$end" ]] && [ "$i" -lt 40 ]; do
     [ -r "$log/$d.jsonl" ] && printf '%s\n' "$log/$d.jsonl"
-    d="$(date -d "$d +1 day" +%Y-%m-%d)" || return 0; i=$((i + 1))
+    t=$((t + 86400)); printf -v d '%(%Y-%m-%d)T' "$t"; i=$((i + 1))
   done
 }
-# Records since an epoch, from files, matching a jq condition: prints true or false.
-any_since() {  # since, condition, files...
-  local since="$1" cond="$2"; shift 2
+# Whether any record since an epoch, in files, matches a jq condition: prints
+# true or false. It reads only what the check needs: newest first, only the
+# lines grep finds for PATTERN, and jq stops at the first match. Times compare
+# as UTC strings, the form every record carries.
+any_since() {  # since, pattern, condition, files...
+  local since="$1" pattern="$2" cond="$3" files=() i
+  shift 3
   [ "$#" -gt 0 ] || { echo false; return; }
-  cat "$@" 2>/dev/null | jq -R -n -r --argjson since "$since" --arg pid "$pid" \
-    "[inputs | fromjson? | select(type == \"object\" and ((.ts | fromdateiso8601?) // 0) >= \$since and ($cond))] | length > 0"
+  for ((i = $#; i > 0; i--)); do files+=("${!i}"); done
+  TZ=UTC printf -v since '%(%Y-%m-%dT%H:%M:%SZ)T' "$since"
+  tac "${files[@]}" 2>/dev/null | grep -E -- "$pattern" | jq -R -n -r --arg since "$since" --arg pid "$pid" \
+    "[limit(1; inputs | fromjson? | select(type == \"object\" and (.ts | type) == \"string\" and .ts >= \$since and ($cond)))] | length > 0"
 }
 # Activity excludes this turn: a wake on an idle day does not make a STATUS due.
 activity='(.kind == "prompt" or .kind == "message") and .pid != $pid'
+activity_lines='"kind": ?"(prompt|message)"'
 shown_status='.kind == "message" and .visible == true and .label == "STATUS"'
+shown_status_lines='"label": ?"STATUS"'
 shown_any='.kind == "message" and .visible == true'
+shown_any_lines='"visible": ?true'
 asked="" status_reason=""
 IFS=$'\n'
 if [ -z "$reason" ] && [ "$no_block" = 0 ] && working "$now"; then
@@ -259,8 +279,8 @@ if [ -z "$reason" ] && [ "$no_block" = 0 ] && working "$now"; then
     since="$(date -d "$covered $status_time" +%s)"
     [ "$covered" = "$today" ] && since="$(date -d "$today" +%s)"
     if [ ! -e "$BOARD_STATUS_DIR/asked-$covered" ] \
-       && [ "$(any_since 0 "$activity" $(files_from "$covered" "$covered"))" = true ] \
-       && [ "$(any_since "$since" "$shown_status" $(files_from "$covered"))" = false ]; then
+       && [ "$(any_since 0 "$activity_lines" "$activity" $(files_from "$covered" "$covered"))" = true ] \
+       && [ "$(any_since "$since" "$shown_status_lines" "$shown_status" $(files_from "$covered"))" = false ]; then
       asked="$covered"
       if [ "$covered" = "$today" ]; then
         status_reason="${R_STATUS_TODAY//%log%/$log/$today.jsonl}"
@@ -279,8 +299,8 @@ if [ -z "$reason" ] && [ "$no_block" = 0 ] && working "$now"; then
     oldest="$(find "$log" -maxdepth 1 -name '????-??-??.jsonl' -printf '%f\n' 2>/dev/null | sort | head -1)"
     # Only once the log covers the whole period, so a new log is not quiet yet.
     if [ -n "$oldest" ] && [[ ! "${oldest%.jsonl}" > "$since_day" ]] \
-       && [ "$(any_since "$start" "$shown_any" $(files_from "$since_day"))" = false ] \
-       && [ "$(any_since "$start" "$activity" $(files_from "$since_day"))" = true ]; then
+       && [ "$(any_since "$start" "$shown_any_lines" "$shown_any" $(files_from "$since_day"))" = false ] \
+       && [ "$(any_since "$start" "$activity_lines" "$activity" $(files_from "$since_day"))" = true ]; then
       asked="$today"
       status_reason="${R_QUIET//%days%/$quiet_days}"
     fi
@@ -306,15 +326,14 @@ for f in "${flagged[@]}"; do
 done
 if [ -n "$notes" ]; then
   body="- ${notes//$'\n'/$'\n'- }"
-  grep -qxF -- "$N_HEADER" "$BOARD_FEEDBACK" 2>/dev/null || body="$N_HEADER"$'\n'"$body"
-  board_append "$BOARD_FEEDBACK" "$body" 2>/dev/null
+  board_append "$BOARD_FEEDBACK" "$body" "$N_HEADER" 2>/dev/null
   printf '%s' "$notes" | board_log feedback "$origin" false "" "" "$sid" "$pid" 2>/dev/null
 fi
 
 # --- the block ----------------------------------------------------------------
 if [ -n "$reason" ]; then
   # blocked=1 in the turn file is what makes it once per turn: no mark, no block.
-  if board_turn_add "$pid" blocked 1 2>/dev/null; then
+  if board_turn_add "$pid" blocked 1 2>/dev/null && ( umask 077; : >"$BOARD_TURN_DIR/$pid.blocked" ) 2>/dev/null; then
     printf '%s' "$reason" | board_log block "$origin" false "" "$case_name" "$sid" "$pid" 2>/dev/null
     jq -n -c --arg r "$reason" '{decision: "block", reason: $r}'
     exit 0
