@@ -85,6 +85,12 @@ toolchain during a validation run and report that retry as an initial pass.
 Task execution or testing authority alone does not waive quota policy. Honour
 an explicit existing waiver; otherwise keep the configured policy.
 
+## Chat with the Decider
+
+When board chat is on, chat with the Decider follows the
+[board chat rule](../../docs/board-chat.md): only a message whose first word is
+DECISION, WARNING, DONE, STATUS or ANSWER is shown, and the rest is your work log.
+
 ## Main session and native delegation
 
 Enter through `squad start` (or `bash ${PLUGIN_ROOT}/scripts/start.sh`). It selects

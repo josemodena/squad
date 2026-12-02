@@ -136,6 +136,16 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/board-failure.sh",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "SubagentStop": [

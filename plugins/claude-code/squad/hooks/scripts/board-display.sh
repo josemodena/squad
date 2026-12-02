@@ -7,8 +7,14 @@
 #
 # The first batch of a message decides; later batches follow its verdict, so
 # a message is never cut in half. A blank batch, or one that is only the start
-# of a label ("DEC"), holds the decision to the next batch, which decides on
-# the text so far and, when it shows, shows the held text with it. A missing
+# of a label ("DEC") or of a harness message ("API Err"), holds the decision
+# to the next batch, which decides on the text so far and, when it shows,
+# shows the held text with it.
+#
+# The harness writes its own errors (sign-in, API, usage and credit) as
+# assistant text. A message that starts with one of their prefixes
+# (BOARD_HARNESS in lib/board.sh) always shows and is logged with the gate
+# "harness", whatever its label: a model that imitates one only shows more. A missing
 # verdict means the first call failed and the harness showed it, so the rest
 # shows too.
 #
@@ -47,11 +53,12 @@ parsed="$(printf '%s' "$input" | jq -j "$BOARD_JQ$PARTIAL_JQ"'
   | (.index // 0) as $i
   | if ($d | type) != "string" or ($i | type) != "number" or $i < 0 or ($i | floor) != $i
     then error("malformed") else . end
-  | (($d | test("\\S") | not) or ($d | board_partial)) as $blank
-  | (if $blank then "" else ($d | board_label) end) as $l
+  | (($d | test("\\S") | not) or ($d | board_partial) or ($d | board_harness_partial)) as $blank
+  | ($blank | not and ($d | board_harness)) as $h
+  | (if $blank or $h then "" else ($d | board_label) end) as $l
   | [(.message_id // "" | tostring), ($i | tostring), (.final == true | tostring),
      (.prompt_id // "" | tostring), (.session_id // "" | tostring), ($blank | tostring),
-     $l, (if $l != "" then ($d | board_gate($l)) else "" end)]
+     $l, (if $h then "harness" elif $l != "" then ($d | board_gate($l)) else "" end)]
   | map(gsub("[\u001f\n]"; " ")) | join("\u001f"), "\n", $d, "."' 2>/dev/null)" || exit 0
 header="${parsed%%$'\n'*}"
 delta="${parsed#*$'\n'}"
@@ -74,9 +81,11 @@ if [ "$verdict" = pending ] && [ -s "$text_file" ]; then
   # Decide on the text so far, not on this batch alone. Fail open: show.
   IFS= read -r -d '' held <"$text_file"
   if decided="$(jq -n -j "$BOARD_JQ$PARTIAL_JQ"'
-      (($t | test("\\S") | not) or ($t | board_partial)) as $p
-      | (if $p then "" else ($t | board_label) end) as $l
-      | [($p | tostring), $l, (if $l != "" then ($t | board_gate($l)) else "" end)] | join("\u001f")' \
+      (($t | test("\\S") | not) or ($t | board_partial) or ($t | board_harness_partial)) as $p
+      | ($p | not and ($t | board_harness)) as $h
+      | (if $p or $h then "" else ($t | board_label) end) as $l
+      | [($p | tostring), $l, (if $h then "harness" elif $l != "" then ($t | board_gate($l)) else "" end)]
+      | join("\u001f")' \
       --arg t "$held$delta" 2>/dev/null)"; then
     IFS=$'\x1f' read -r blank label gate <<<"$decided"
   else
@@ -86,6 +95,8 @@ fi
 if [ "$index" = 0 ] || [ "$verdict" = pending ]; then
   if [ "$blank" = true ]; then
     verdict=pending label="" gate=""
+  elif [ "$gate" = harness ]; then
+    verdict=show
   else
     verdict=hide
     [ -n "$label" ] && { [ -z "$gate" ] || [ "$label" = WARNING ]; } && verdict=show
@@ -120,7 +131,10 @@ if [ "$final" = true ]; then
   else
     verdict=show
   fi
-  if [ "$visible" = true ]; then
+  if [ "$gate" = harness ]; then
+    # Shown, but not the PM's reply: it counts for no check and no quiet limit.
+    turn+=(harness 1)
+  elif [ "$visible" = true ]; then
     turn+=(visible "$label")
     { [ -d "$BOARD_STATUS_DIR" ] || mkdir -p "$BOARD_STATUS_DIR"; } 2>/dev/null \
       && printf '%s\n' "$BOARD_EPOCH" >"$BOARD_STATUS_DIR/last-visible" 2>/dev/null

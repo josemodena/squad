@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Squad housekeeping. Prune worktrees, delete branches already merged into
 # main, clear the scratch directories of branches that no longer exist, prune
-# the Docker build cache and anonymous dangling volumes, list old transcripts
-# with their size, and report what disk is left.
+# the board chat work log past its retention, prune the Docker build cache and
+# anonymous dangling volumes, list old transcripts with their size, and report
+# what disk is left.
 #
 #   bash scripts/housekeeping.sh --dry-run    what would go, nothing deleted
 #   bash scripts/housekeeping.sh              the same, and it goes
@@ -245,6 +246,21 @@ else
 $dangling
 EOL
   [ -n "$dangling" ] || printf '  no dangling volumes\n'
+fi
+
+# --- 3c. the board chat work log --------------------------------------------
+
+# Day logs past board_log_days and leftovers of interrupted messages; a board
+# chat session start prunes the same on its own (docs/board-chat.md).
+board_state="$SCRATCH_ROOT/board-chat"
+squad_say "Board chat work log under $board_state"
+if [ ! -d "$board_state" ]; then
+  printf '  none: board chat has not run here\n'
+else
+  # shellcheck source=lib/board.sh
+  pruned="$(. "$SCRIPT_DIR/lib/board.sh" && BOARD_STATE="$board_state" \
+    && board_prune "$SQUAD_BOARD_LOG_DAYS" "$([ "$DRY_RUN" -eq 1 ] && echo --dry-run || echo --verbose)")" || true
+  printf '%s\n' "${pruned:-  nothing older than $SQUAD_BOARD_LOG_DAYS days, and no leftovers}"
 fi
 
 # --- 4. old transcripts, listed and never deleted ---------------------------

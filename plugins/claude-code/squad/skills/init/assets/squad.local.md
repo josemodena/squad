@@ -34,6 +34,9 @@ architecture_reviewer_model: fable
 engineering_reviewer_model: opus
 max_workers: 3
 continuation_mode: native
+# Board chat for the main Project Manager: only labelled messages reach the
+# Decider; the rest goes to a work log. Proposed on for a new project.
+board_chat: on
 quota_mode: pacing
 conductor_session: claude
 conductor_command: claude

@@ -111,9 +111,11 @@ print_log() {
       | select($shown == false or (.kind == "message" and .visible == true))
       | (if $t == null then "?" else ($t | strflocaltime($when)) end) as $at
       | (if .kind == "message" then
-           (if .visible == true then " shown " + (.label // "")
+           (if .gate == "harness" then " shown (harness)"
+            elif .visible == true then " shown " + (.label // "")
             else " hidden" + (if (.label // "") != "" then " " + .label + " (" + (.gate // "") + ")" else "" end)
             end)
+         elif .kind == "failure" then " turn failed (" + ((.gate // "unknown") | tostring) + ")"
          else "" end) as $seen
       | "\($at) \(.kind // "entry") \(.origin // "unknown")\($seen): \((.text // "") | tostring | sub("\\s+$"; "") | gsub("\n"; "\n  "))"')"
   fi

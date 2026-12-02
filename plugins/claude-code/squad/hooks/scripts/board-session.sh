@@ -15,11 +15,11 @@ set -uo pipefail
 
 # Read the hook's input first, on every path. Since Claude Code 2.1.299 an
 # action the harness cannot hand to a hook is refused, not let through.
-[ -t 0 ] || timeout 5 cat >/dev/null 2>&1 || true
+input=""
+[ -t 0 ] || input="$(timeout 5 cat 2>/dev/null)" || true
 
 state="${SQUAD_BOARD_STATE:-}"
 [ -n "$state" ] || exit 0
-command -v jq >/dev/null 2>&1 || exit 0
 
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 SCRIPTS="$PLUGIN_ROOT/scripts"
@@ -55,11 +55,31 @@ if [ "$previous" != "$mode" ]; then
   ( . "$SCRIPTS/lib/board.sh" && BOARD_STATE="$state" \
       && printf '%s' "$mode" | board_log mode auto false "" "" "" "" ) 2>/dev/null
 fi
+# Housekeeping, here because a session start is rare and cheap to extend: the
+# day logs past board_log_days and what interrupted turns and messages left.
+# A compaction can fall inside a long turn, so it keeps the turn and message
+# files (and the once-per-turn mark); startup, resume and clear prune them.
+start_source="$(printf '%s' "$input" | jq -r '.source? // "" | strings' 2>/dev/null)"
+leftovers=prune
+[ "$start_source" = compact ] && leftovers=keep
+( . "$SCRIPTS/lib/board.sh" && BOARD_STATE="$state" && board_prune "$log_days" "" "$leftovers" ) 2>/dev/null
 write config "$(printf 'status_time=%s\nquiet_days=%s\nlog_days=%s\nwake_marker=%s' \
   "$status_time" "$quiet_days" "$log_days" "$wake_marker")" || exit 0
 
 if [ "$mode" = off ]; then
   printf 'Board chat is off in this project: write as usual. The board rule in your system prompt does not apply until it is switched on again.\n'
+  exit 0
+fi
+
+# Without these the board hooks fail open: say so plainly rather than hide nothing silently.
+missing="" verb=is
+for tool in jq flock; do
+  command -v "$tool" >/dev/null 2>&1 && continue
+  [ -n "$missing" ] && verb=are
+  missing="${missing:+$missing and }$tool"
+done
+if [ -n "$missing" ]; then
+  printf 'Board chat is on, but %s %s missing on this machine, so every message shows and the work log is not kept. Write as usual until it is installed and the session is started again.\n' "$missing" "$verb"
   exit 0
 fi
 
@@ -92,24 +112,33 @@ jq -n -r --arg header "$header" --argjson cap "$CAP" --argjson note "$NOTE_CHARS
   --slurpfile shown <(newest_first "${recent[@]}" | grep -E "$visible" \
     | jq -R -c 'fromjson? | select(.kind == "message" and .visible == true)' 2>/dev/null) \
   --slurpfile hidden <(newest_first "${recent[@]}" | grep -vE "$visible" | head -n "$HIDDEN_LINES" \
-    | jq -R -c 'fromjson? | select(type == "object")' 2>/dev/null) '
+    | jq -R -c 'fromjson? | select(type == "object" and (.kind != "turn" or (.text // "") != ""))' 2>/dev/null) '
   def when: (.ts | fromdateiso8601? | strflocaltime("%Y-%m-%d %H:%M")) // (.ts // "?" | tostring);
   def text: (.text // "") | tostring;
   # A prompt is cut to its first line; an agent notification to its summary.
   def first: (capture("<summary>(?<s>[^<]*)</summary>").s // (sub("^\\s+"; "") | split("\n")[0]));
   def short: if .kind == "prompt" then (text | first) else (text | gsub("\\s+"; " ")) end
              | if length > $note then .[0:$note] + "..." else . end;
-  def entry($t): "\(when) \(.kind // "entry") \(.origin // "unknown"): \($t)";
-  [ "", "Shown messages, last seven days, newest first:" ]
-    + (if ($shown | length) == 0 then ["None."] else [ $shown[] | entry(text) ] end)
-    + [ "", "Hidden entries, newest first:" ]
-    + (if ($hidden | length) == 0 then ["None."] else [ $hidden[] | entry(short) ] end)
-  | reduce .[] as $line ({out: $header, full: false};
+  def entry($t):
+    if .kind == "failure" then "\(when) failure \(.origin // "unknown") turn failed (\(.gate // "unknown")): \($t)"
+    else "\(when) \(.kind // "entry") \(.origin // "unknown"): \($t)" end;
+  # Lines go in while they fit; the line that does not is cut, and the rest is left out.
+  def fill($lines; $limit):
+    reduce $lines[] as $line (.;
       if .full then .
-      elif (.out | length) + 1 + ($line | length) <= $cap then .out += "\n" + $line
-      else (($cap - (.out | length) - 5) as $room
+      elif (.out | length) + 1 + ($line | length) <= $limit then .out += "\n" + $line
+      else (($limit - (.out | length) - 5) as $room
             | if $room > 80 then .out += "\n" + $line[0:$room] + "..." else . end
             | .full = true)
-      end)
+      end);
+  "Hidden entries were left out: the shown messages filled this read-back. squad log prints them." as $left
+  | {out: $header, full: false}
+  | fill([ "", "Shown messages, last seven days, newest first:" ]
+         + (if ($shown | length) == 0 then ["None."] else [ $shown[] | entry(text) ] end);
+         $cap - ($left | length) - 2)
+  | if .full then .out += "\n" + $left
+    else fill([ "", "Hidden entries, newest first:" ]
+           + (if ($hidden | length) == 0 then ["None."] else [ $hidden[] | entry(short) ] end); $cap)
+    end
   | .out' 2>/dev/null || printf '%s\n' "$header"
 exit 0

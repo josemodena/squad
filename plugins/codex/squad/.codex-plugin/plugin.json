@@ -1,6 +1,6 @@
 {
   "name": "squad",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Native agent coordination, a main Project Manager and four technical roles, durable recovery and deterministic project tracking.",
   "author": {
     "name": "Squad"

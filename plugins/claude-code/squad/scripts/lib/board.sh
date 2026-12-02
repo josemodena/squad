@@ -25,8 +25,17 @@
 #   feedback             notes for the next turn, plain text
 #   status/last-visible  epoch of the last shown message
 #   status/asked-YYYY-MM-DD
+#   turn/<prompt_id>.blocked  the Stop hook blocked this prompt once; it stays
+#                        after the turn file goes, until a prompt hook runs
+#                        for that id again
 
 BOARD_LABELS='DECISION|WARNING|DONE|STATUS|ANSWER'
+# How the harness's own messages start: sign-in, API, usage and credit errors.
+# It writes them as assistant text, so the display hook would hide them; one
+# that starts with any of these always shows. This is the one list.
+BOARD_HARNESS="API Error|Not logged in|Invalid API key|OAuth token|Prompt is too long"
+BOARD_HARNESS+="|Credit balance is too low|Request timed out|You've hit your|You've reached your"
+BOARD_HARNESS+="|You're out of usage|Claude AI usage limit"
 BOARD_TEXT_CAP=8000
 BOARD_PROMPT_CAP=4000
 
@@ -44,6 +53,10 @@ BOARD_PROMPT_CAP=4000
 #   board_refs: every internal reference in the whole text (the Stop hook's
 #     notes), by the same definition; board_verbs: every work verb that opens
 #     a sentence or a list item.
+#   board_harness: the text, after leading space, starts with a harness
+#     prefix (a typographic apostrophe counts as a plain one);
+#     board_harness_partial: it is a proper start of one, so more text could
+#     make it one.
 BOARD_JQ='
 def board_head: sub("^\\s+"; "") | split("\n")[0:3] | join("\n");
 def board_label:
@@ -62,6 +75,11 @@ def board_gate($label):
     else "" end;
 def board_refs: [board_plain | match(board_ref_re; "g").string] | unique;
 def board_verbs: [scan("(?:^|[.!?]\\s+|\\n[-*\\s]*)((?i:" + board_verb_re + "))\\b") | .[0]] | unique;
+def board_harness_text: sub("^\\s+"; "") | gsub("\u2019"; "\u0027");
+def board_harness_list: "'"$BOARD_HARNESS"'" | split("|");
+def board_harness: board_harness_text as $t | any(board_harness_list[]; . as $p | $t | startswith($p));
+def board_harness_partial:
+  board_harness_text as $t | $t != "" and any(board_harness_list[]; startswith($t) and . != $t);
 '
 
 # board_init: set the paths; succeed only when this session runs board chat
@@ -115,22 +133,73 @@ board_safe_id() {
   [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ ]]
 }
 
-# board_append FILE TEXT: append TEXT and a newline in one write, under an
-# exclusive flock on the file itself, so two writers never interleave. New
-# directories are mode 0700 and new files 0600.
+# board_append FILE TEXT [HEADER]: append TEXT and a newline in one write,
+# under an exclusive flock on the file itself, so two writers never
+# interleave. With HEADER, the line HEADER goes first unless the file already
+# has it; the check is under the same lock, so parallel writers add it once.
+# A file renamed away while waiting for the lock (the prompt hook takes the
+# notes that way) is reopened once. New directories are mode 0700 and new
+# files 0600.
 board_append() {
-  local file="$1" fd status=0
-  if [ ! -e "$file" ]; then
-    ( umask 077; mkdir -p "${file%/*}" && : >>"$file" ) || return 1
-  fi
-  exec {fd}>>"$file" || return 1
-  if flock -w 2 "$fd"; then
-    printf '%s\n' "$2" >&"$fd" || status=1
-  else
-    status=1
-  fi
-  exec {fd}>&-
+  local file="$1" body="$2" fd status=1 try
+  for try in 1 2; do
+    if [ ! -e "$file" ]; then
+      ( umask 077; mkdir -p "${file%/*}" && : >>"$file" ) || return 1
+    fi
+    exec {fd}>>"$file" || return 1
+    if flock -w 2 "$fd"; then
+      if [ "$try" = 1 ] && ! [ "/dev/fd/$fd" -ef "$file" ]; then
+        exec {fd}>&-
+        continue
+      fi
+      if [ -n "${3:-}" ] && ! grep -qxF -- "$3" "$file" 2>/dev/null; then
+        body="$3"$'\n'"$body"
+      fi
+      printf '%s\n' "$body" >&"$fd" && status=0
+    fi
+    exec {fd}>&-
+    break
+  done
   return "$status"
+}
+
+# board_prune DAYS [--dry-run|--verbose|""] [keep]: remove the day logs and
+# the status marks older than DAYS days (a whole number from 1; anything else
+# prunes no log), and the turn/ and msg/ files not written for a day, which
+# interrupted turns and messages leave; "keep" leaves those (a compaction can
+# fall inside a long turn). Today's files always stay. Each listing is
+# bounded by timeout; an entry that cannot go is left. Silent unless asked to
+# say what goes. Not for the display hook's hot path.
+board_prune() {
+  local days="$1" how="${2:-}" cutoff="" name dir
+  [ -n "${BOARD_STATE:-}" ] && [ -d "$BOARD_STATE" ] || return 0
+  if [[ "$days" =~ ^[1-9][0-9]{0,3}$ ]]; then
+    board_now
+    printf -v cutoff '%(%Y-%m-%d)T' "$((BOARD_EPOCH - days * 86400))"
+    while IFS= read -r name; do
+      [[ "$name" =~ ^(log/|status/asked-)([0-9]{4}-[0-9]{2}-[0-9]{2})(\.jsonl)?$ ]] || continue
+      [[ "${BASH_REMATCH[2]}" < "$cutoff" ]] && [ "${BASH_REMATCH[2]}" != "$BOARD_DAY" ] \
+        && board_prune_one "$name" "$how"
+    done < <(cd "$BOARD_STATE" 2>/dev/null && timeout 5 find log status -maxdepth 1 -type f \
+               \( -name '????-??-??.jsonl' -o -name 'asked-????-??-??' \) 2>/dev/null)
+  fi
+  [ "${3:-}" = keep ] && return 0
+  for dir in turn msg; do
+    while IFS= read -r name; do
+      board_prune_one "$name" "$how"
+    done < <(cd "$BOARD_STATE" 2>/dev/null && [ -d "$dir" ] \
+               && timeout 5 find "$dir" -maxdepth 1 -type f -mmin +1440 2>/dev/null)
+  done
+  return 0
+}
+
+board_prune_one() {  # NAME (relative to the state) and how
+  if [ "$2" = --dry-run ]; then
+    printf '  would delete %s\n' "$1"
+  elif rm -f -- "$BOARD_STATE/$1" 2>/dev/null && [ "$2" = --verbose ]; then
+    printf '  deleted %s\n' "$1"
+  fi
+  return 0
 }
 
 # board_log KIND ORIGIN VISIBLE LABEL GATE SID PID [CAP] < TEXT

@@ -15,7 +15,7 @@ model. Check the environment before declaring the launcher unavailable.
 Checkpoint the conversation and record agreed outcomes; proposals are not approval.
 Do not mark the main session completed just because a planning discussion ends.
 
-Act as the Project Manager using the configured model.
+Act as the Project Manager using the configured model. With board chat on, replies to the Decider here are ANSWER messages under the [board chat rule](../../docs/board-chat.md).
 
 A sprint is one week and shares its clock with the subscription. It starts and
 ends at the hour named in the project's settings. Planning is a conversation

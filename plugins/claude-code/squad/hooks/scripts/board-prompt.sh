@@ -31,6 +31,8 @@ prompt="${prompt%.}"
 IFS=$'\x1f' read -r pid sid <<<"$header"
 
 origin="$(board_origin "$prompt")"
+# A new prompt for this id: the Stop hook may block once more.
+board_safe_id "$pid" && rm -f "$BOARD_TURN_DIR/$pid.blocked" 2>/dev/null
 board_turn_add "$pid" origin "$origin" 2>/dev/null
 printf '%s' "$prompt" | board_log prompt "$origin" false "" "" "$sid" "$pid" "$BOARD_PROMPT_CAP" 2>/dev/null
 
@@ -38,7 +40,8 @@ context=""
 # Take the notes away first, so a note is given once even if two prompts race.
 taken="$BOARD_FEEDBACK.$$"
 if [ -s "$BOARD_FEEDBACK" ] && mv "$BOARD_FEEDBACK" "$taken" 2>/dev/null; then
-  context="$(cat "$taken" 2>/dev/null)"
+  # A Stop hook that opened the notes before the move finishes its write first.
+  context="$(flock -w 2 "$taken" cat "$taken" 2>/dev/null)"
   rm -f "$taken"
 fi
 
