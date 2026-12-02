@@ -23,6 +23,7 @@ Start here:
   meeting start planning|retro   Compatibility alias for start
   meeting status pm              Inspect the Claude main PM record
   board-chat on|off|status       Claude Code: show the PM's labelled messages only
+  log [--since 2h] [--shown] [--day YYYY-MM-DD]  Claude Code: print the PM's work log
   status                         Show unfinished work and effective policy
   ready                          Explain eligibility and owned blockers
   next [--fresh]                 Ordered continuation actions
@@ -167,7 +168,7 @@ def main():
                'board-chat': 'board-chat.sh'}
     if command == 'session' and harness != 'codex':
         fail('managed session commands are available only for Codex')
-    if command == 'board-chat' and harness != 'claude-code':
+    if command in ('board-chat', 'log') and harness != 'claude-code':
         fail('board chat is available only for Claude Code')
     if command == 'conductor':
         if not rest or rest[0] not in ('install', 'uninstall'):
@@ -176,6 +177,8 @@ def main():
         if action == 'uninstall':
             rest.append('--uninstall')
         target = 'install-conductor.sh'
+    elif command == 'log':
+        target, rest = 'board-chat.sh', ['log', *rest]
     elif command == 'quota':
         target = 'codex-quota' if harness == 'codex' else 'claude-quota'
     elif command in targets:

@@ -28,7 +28,7 @@ It never needs secrets in this file.
 | `conductor_session`, `conductor_command` | Harness-specific external recovery settings |
 | `conductor_tab` | Claude Code: the zellij tab the conductor watches; default the Chief of Staff's name as a slug |
 | `conductor_wake`, `conductor_wake_after_minutes`, `conductor_wake_after_reset_minutes`, `conductor_wake_limit_repeats`, `conductor_wake_message` | Claude Code: waking an idle session (defaults `on`, `[15, 30, 60, 120]`, `2`, `3`, the plugin's text); see [the Claude Code guide](../guides/claude-code.md#wake-an-idle-session) |
-| `board_chat`, `board_status_time`, `board_quiet_days`, `board_log_days` | Claude Code: the main PM shows only labelled messages (defaults `off`, `17:30`, `2`, `30`); see [board chat](../guides/board-chat.md) |
+| `board_chat`, `board_status_time`, `board_quiet_days`, `board_log_days` | Claude Code: the main PM session shows only its labelled messages and keeps the rest in a work log (defaults `off`, `17:30`, `2`, `30`); see [board chat](../guides/board-chat.md) |
 | `transcripts_dir`, `memory_store` | Optional housekeeping report inputs |
 | `harness_changelog_url`, `harness_version_file`, `harness_watchlist` | Optional harness-release review |
 

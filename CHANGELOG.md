@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Board chat for the Project Manager, first part (Claude Code, opt-in with
+Board chat for the Project Manager, first two parts (Claude Code, opt-in with
 `board_chat: on`).
 
 - The rule is one file, `docs/board-chat.md` in the Claude Code plugin, at most
@@ -23,8 +23,20 @@ Board chat for the Project Manager, first part (Claude Code, opt-in with
   labelled messages of the last seven days in full, then the newest hidden
   entries, within 9,000 characters. A PreCompact hook asks the summary to keep
   labelled messages, open decisions and promised dates.
-- Not yet: hiding unlabelled text, writing the work log and the corrective Stop
-  hook follow, so nothing is hidden from the screen in this part.
+- A MessageDisplay hook hides every PM message whose first word is not a label,
+  and every labelled one whose first three lines carry an internal reference
+  (issue or pull request number, hash, branch, path) or open with a work verb.
+  A WARNING always shows; a check it fails is recorded. The first non-blank
+  batch decides for the whole message. Any error, timeout or failed log write
+  shows the text. Hiding is display-only: Claude and the transcript keep everything.
+- The hooks write the work log, `<scratch_root>/board-chat/log/YYYY-MM-DD.jsonl`:
+  every message shown or hidden, every prompt with its origin (`typed`, or `auto`
+  for agent notifications, `[wake]` prompts and the conductor's wake), and every
+  switch of the mode. Appends are locked, so parallel writers keep whole lines.
+- `squad log [--since 2h] [--shown] [--day YYYY-MM-DD]` prints the log as plain
+  text.
+- Not yet: the corrective Stop hook follows, so an unlabelled reply to a typed
+  message stays hidden in this part.
 
 ## 0.8.0 — 2026-12-01
 
