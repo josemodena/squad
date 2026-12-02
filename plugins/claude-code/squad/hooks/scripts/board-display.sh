@@ -6,8 +6,11 @@
 # message, shown or hidden, in the work log.
 #
 # The first batch of a message decides; later batches follow its verdict, so
-# a message is never cut in half. A missing verdict means the first call
-# failed and the harness showed it, so the rest shows too.
+# a message is never cut in half. A blank batch, or one that is only the start
+# of a label ("DEC"), holds the decision to the next batch, which decides on
+# the text so far and, when it shows, shows the held text with it. A missing
+# verdict means the first call failed and the harness showed it, so the rest
+# shows too.
 #
 # Fail open: on any error or timeout the harness shows the original text, and
 # so does this script whenever it cannot record its verdict. Display only: the
@@ -24,15 +27,27 @@ LIB="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}/
 board_init || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
 
-# One jq call: the fields, whether the batch is blank, its label and gate,
-# then the delta. A malformed index or delta fails jq, so the text shows. The
-# trailing dot keeps the delta's own final newlines through $(...).
-parsed="$(printf '%s' "$input" | jq -j "$BOARD_JQ"'
+# board_partial: the text could still become a label once more arrives: it
+# is, after leading space, a proper start of a label or its opening, with
+# nothing after it.
+PARTIAL_JQ='
+def board_partial:
+  sub("^\\s+"; "") as $s
+  | ("'"$BOARD_LABELS"'" | split("|")) as $labels
+  | ($s | test("^(\\*\\*?|#+ ?)$"))
+    or ((($s | capture("^(\\*\\*|#+ )?(?<r>[A-Z]+)$")?.r) // "") as $r
+        | $r != "" and any($labels[]; startswith($r) and . != $r));'
+
+# One jq call: the fields, whether the batch is blank or a held label start,
+# its label and gate, then the delta. A malformed index or delta fails jq, so
+# the text shows. The trailing dot keeps the delta's own final newlines
+# through $(...).
+parsed="$(printf '%s' "$input" | jq -j "$BOARD_JQ$PARTIAL_JQ"'
   (.delta // "") as $d
   | (.index // 0) as $i
   | if ($d | type) != "string" or ($i | type) != "number" or $i < 0 or ($i | floor) != $i
     then error("malformed") else . end
-  | ($d | test("\\S") | not) as $blank
+  | (($d | test("\\S") | not) or ($d | board_partial)) as $blank
   | (if $blank then "" else ($d | board_label) end) as $l
   | [(.message_id // "" | tostring), ($i | tostring), (.final == true | tostring),
      (.prompt_id // "" | tostring), (.session_id // "" | tostring), ($blank | tostring),
@@ -50,10 +65,23 @@ verdict_file="$BOARD_MSG_DIR/$mid.v"
 text_file="$BOARD_MSG_DIR/$mid.txt"
 
 # Decide on this batch when it is the first, or every batch before it was
-# blank. A blank batch only defers the decision.
-verdict=""
+# blank or held. Such a batch only defers the decision.
+verdict="" held=""
 if [ "$index" != 0 ]; then
   IFS=$'\x1f' read -r verdict saved_label saved_gate <"$verdict_file" 2>/dev/null || verdict=show
+fi
+if [ "$verdict" = pending ] && [ -s "$text_file" ]; then
+  # Decide on the text so far, not on this batch alone. Fail open: show.
+  IFS= read -r -d '' held <"$text_file"
+  if decided="$(jq -n -j "$BOARD_JQ$PARTIAL_JQ"'
+      (($t | test("\\S") | not) or ($t | board_partial)) as $p
+      | (if $p then "" else ($t | board_label) end) as $l
+      | [($p | tostring), $l, (if $l != "" then ($t | board_gate($l)) else "" end)] | join("\u001f")' \
+      --arg t "$held$delta" 2>/dev/null)"; then
+    IFS=$'\x1f' read -r blank label gate <<<"$decided"
+  else
+    verdict=show label="" gate="" held=""
+  fi
 fi
 if [ "$index" = 0 ] || [ "$verdict" = pending ]; then
   if [ "$blank" = true ]; then
@@ -104,5 +132,10 @@ if [ "$final" = true ]; then
   rm -f "$verdict_file" "$text_file"
 fi
 
-case "$verdict" in hide|pending) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"MessageDisplay","displayContent":""}}' ;; esac
+case "$verdict" in
+  hide|pending) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"MessageDisplay","displayContent":""}}' ;;
+  # The held start of the label was hidden: show it with this batch.
+  show) [[ "$held" =~ [^[:space:]] ]] && jq -n -c --arg c "$held$delta" \
+          '{hookSpecificOutput: {hookEventName: "MessageDisplay", displayContent: $c}}' 2>/dev/null ;;
+esac
 exit 0

@@ -69,8 +69,8 @@ pull request number such as `PR 12`, a commit hash, a branch such as
 "DONE: Merged the export" or "DONE - merged the export". Ordinals such as "our #1
 priority" and word pairs such as "fix/workaround" are not references, and a web
 address, with or without `https://`, is not read as a path. A `WARNING` is never
-hidden by these checks: it always shows, and the check it failed is recorded in
-the log so the PM can be told.
+hidden by these checks: it always shows, the check it failed is recorded in the
+log, and the PM gets a note about it at its next turn (see below).
 
 The first lines decide for the whole message, so it is never cut in half. Blank
 lines streamed before the first words are hidden and do not decide.
@@ -84,7 +84,54 @@ they stay visible.
 A prompt hook records every prompt and where it came from: `auto` for a
 background task's notification, a wake-up the PM scheduled (starting with
 `[wake]`) or the conductor's wake, and `typed` for anything else. When board chat
-is switched on while the session runs, the next prompt tells the PM.
+is switched on while the session runs, the next prompt tells the PM. The same
+hook hands the PM, once, the notes the Stop hook left at the end of the last turn.
+
+## When a turn ends
+
+A Stop hook closes every turn of the PM session. It writes a `turn` record with
+the final message, unless the display hook logged that message already. Shown
+text cannot be taken back, so the hook asks the PM to continue only where
+something would otherwise be lost: at most once per turn, and never while the
+harness is already continuing for a Stop hook. The first case that applies wins:
+
+1. A DECISION or ANSWER was hidden by a check (an internal reference or a work
+   verb at its opening) and not sent again under the same label: send it again.
+2. You typed and nothing was shown: reply under ANSWER, or end with `ok` if the
+   prompt was not yours. A prompt that matches one of the session's scheduled
+   prompts does not count as yours.
+3. An agent's turn showed nothing and its hidden last message names an exception
+   cue, such as "at risk" or "security": label it if you must know, otherwise end
+   with `ok`.
+4. A DONE or STATUS was hidden by a check: rewrite it as what users can now do, or
+   end with `ok`.
+5. The end-of-day STATUS is due: on a working day after `board_status_time`, when
+   that day's log shows activity and no STATUS was shown since that time. A day
+   that ended before the time is asked for at the first turns of the next working
+   day, dated for the day it covers. After `board_quiet_days` working days with
+   activity and nothing shown, a one-line on-track STATUS is asked instead. At most
+   one of the two is asked each day.
+
+For example, you ask "Is Friday still on?" and the PM answers "Yes, it holds"
+without a label. The answer is hidden, so the hook asks for it again once, and you
+see "ANSWER: Yes, Friday 4 December holds."
+
+Each block is a `block` record in the log, with the case in `gate`. Checks on a
+message that was shown cannot block. They become notes for the PM's next turn and
+a `feedback` record: a WARNING that failed a check, a first sentence over 25
+words, a DONE or STATUS over 120 words or a DECISION or WARNING over 180, internal
+references or work verbs further down, a DECISION or WARNING without an ask,
+effort without a budget, a repeat of a message shown today, and a second DONE or
+STATUS in a day. The PM applies them silently: no case or note asks it to account
+for its own slips. With board chat on, the unsaved-work warning at the end of a
+turn also goes to the PM as a note instead of onto your screen.
+
+On any failure, such as a missing `jq` or unreadable state, the hook blocks
+nothing and the turn ends, so an unlabelled reply to you can stay hidden; `squad
+log` still has it. The other way is the prompt id the hooks share: if the Stop
+hook gets none, it never blocks, and if it gets a different one from the prompt
+and display hooks, it cannot see what the turn hid and asks once for a reply on
+every turn instead.
 
 ## Switching it
 
@@ -117,11 +164,11 @@ version (`v`), a time in UTC (`ts`, `YYYY-MM-DDTHH:MM:SSZ`), a kind
 (`prompt`, `message`, `turn`, `block`, `feedback` or `mode`), an origin (`typed`,
 `auto` or `mixed`), whether it was shown (`visible`), its label, the check that
 hid a labelled message or that a shown `WARNING` failed (`gate`: `identifier`
-or `activity`) and its text, cut to
-8,000 characters (4,000 for a prompt). Hooks write it, never the model's choice:
-every message the display hook sees, shown or hidden, every prompt, and every
-switch of the mode. Appends take a lock on the day's file, so two writers never
-interleave a line. The session-start hook reads it back. It is not a backup: the
+or `activity`) and its text, cut to 8,000 characters (4,000 for a prompt). Hooks
+write it, never the model's choice: every message the display hook sees, shown or
+hidden, every prompt, every turn's end, every block and note of the Stop hook, and
+every switch of the mode. Appends take a lock on the day's file, so two writers
+never interleave a line. The session-start hook reads it back. It is not a backup: the
 transcript stays the complete record.
 
 To read it yourself:
@@ -138,7 +185,7 @@ Each entry is one line, `HH:MM kind origin: text`, with `shown LABEL` or
 
 ## Status
 
-The rule, the launch, the switch, the settings, the read-back, hiding and the
-work log are in place. The Stop hook that asks for a corrected or missing message
-follows. Until it lands, an unlabelled reply to your own message stays hidden
-without a corrective ANSWER: read it with `squad log`.
+The rule, the launch, the switch, the settings, the read-back, hiding, the work
+log and the Stop hook are in place. Still to come: pruning the log after
+`board_log_days`, a doctor check for `jq` and `flock`, and the `/squad:init`
+question. Until pruning lands, old day files stay until you remove them.

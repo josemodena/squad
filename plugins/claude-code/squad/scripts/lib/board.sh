@@ -41,20 +41,27 @@ BOARD_PROMPT_CAP=4000
 #     path. Links are allowed: a web address, with or without its scheme, is
 #     not read as a path. The verb may follow a colon, dash, full stop or
 #     comma, in any case.
+#   board_refs: every internal reference in the whole text (the Stop hook's
+#     notes), by the same definition; board_verbs: every work verb that opens
+#     a sentence or a list item.
 BOARD_JQ='
 def board_head: sub("^\\s+"; "") | split("\n")[0:3] | join("\n");
 def board_label:
   (board_head | split("\n")[0]
    | capture("^(\\*\\*|#+ )?(?<l>'"$BOARD_LABELS"')\\b")?.l) // "";
+def board_plain: gsub("https?://\\S+"; "")
+  | gsub("(?<![\\w/.-])[\\w-]+(\\.[\\w-]+)*\\.[A-Za-z]{2,}/\\S*"; "");
+def board_ref_re: "(?<![&\\w])#[0-9]{3,}\\b|\\bPR ?[0-9]+\\b|\\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\\b|\\b(feat|fix|chore)/[\\w.]*[-_0-9/]([\\w./-]*\\w)?|[\\w./-]*\\w/[\\w.-]*\\w\\.[A-Za-z]\\w{0,4}\\b";
+def board_verb_re: "merged|ran|started|finished|reviewed|opened|retried|launched|dispatched|shipped|fixed|deployed|closed";
 def board_gate($label):
   board_head as $h
-  | ($h | gsub("https?://\\S+"; "")
-        | gsub("(?<![\\w/.-])[\\w-]+(\\.[\\w-]+)*\\.[A-Za-z]{2,}/\\S*"; "")) as $plain
-  | if $plain | test("(^|[^&\\w])#[0-9]{3,}\\b|\\bPR ?[0-9]+\\b|\\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\\b|\\b(feat|fix|chore)/[\\w.]*[-_0-9/]|\\w/[\\w.-]*\\w\\.[A-Za-z]\\w{0,4}\\b")
+  | if $h | board_plain | test(board_ref_re)
     then "identifier"
-    elif $label != "" and ($h | test("^(\\*\\*|#+ )?" + $label + "\\b(\\s+[^\\n:]{0,40}:)?[\\s*:.,\u2013\u2014-]*(?i:merged|ran|started|finished|reviewed|opened|retried|launched|dispatched|shipped|fixed|deployed|closed)\\b"))
+    elif $label != "" and ($h | test("^(\\*\\*|#+ )?" + $label + "\\b(\\s+[^\\n:]{0,40}:)?[\\s*:.,\u2013\u2014-]*(?i:" + board_verb_re + ")\\b"))
     then "activity"
     else "" end;
+def board_refs: [board_plain | match(board_ref_re; "g").string] | unique;
+def board_verbs: [scan("(?:^|[.!?]\\s+|\\n[-*\\s]*)((?i:" + board_verb_re + "))\\b") | .[0]] | unique;
 '
 
 # board_init: set the paths; succeed only when this session runs board chat

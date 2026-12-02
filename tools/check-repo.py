@@ -57,6 +57,15 @@ for event, groups in board_hooks.items():
         if any('/board-' in hook['command'] for hook in group['hooks']):
             check(len(group['hooks']) == 1, 'hooks.json: a board hook shares its '+event+' entry')
             check(event not in MATCHERLESS or 'matcher' not in group, 'hooks.json: board '+event+' entry has a matcher the harness ignores')
+# What the Stop hook tells the model (block reasons and notes) names only labels the rule defines.
+stop = claude/'hooks/scripts/board-stop.sh'
+check(stop.is_file(), 'missing '+str(stop.relative_to(ROOT)))
+if stop.is_file():
+    told = re.search(r'(?s)^# --- what the model reads.*?\n(.*?)^# --- end of what the model reads', stop.read_text(), re.M)
+    check(told is not None, str(stop.relative_to(ROOT))+': no "what the model reads" section')
+    for literal in re.findall(r"""'([^']*)'|"([^"]*)\"""", told[1] if told else ''):
+        for word in re.findall(r'\b[A-Z]{2,}\b', re.sub(r'%\w+%', '', ''.join(literal))):
+            check(word in BOARD_LABELS, str(stop.relative_to(ROOT))+': names '+word+', which the rule does not define')
 
 names = subprocess.check_output(['git','ls-files','--cached','--others','--exclude-standard','-z'],cwd=ROOT).decode().split('\0')
 files = [ROOT/n for n in sorted(set(names)) if n and (ROOT/n).is_file()]
