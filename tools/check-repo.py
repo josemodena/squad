@@ -38,6 +38,26 @@ for marketplace, harness, manifest in marketplaces:
                 path = re.search(r'\$\{(?:CLAUDE_)?PLUGIN_ROOT\}/([^\s]+)', hook['command'])
                 check(bool(path and (plugin/path[1]).is_file()), str(plugin)+': missing hook target')
 
+# Board chat (Claude Code): the rule is one short file, passed whole as part of the
+# PM's system prompt, and it defines every label the hooks act on.
+BOARD_LABELS = ('DECISION', 'WARNING', 'DONE', 'STATUS', 'ANSWER')
+# Events whose matcher the harness ignores; a board entry there must not pretend to filter.
+MATCHERLESS = ('UserPromptSubmit', 'Stop', 'MessageDisplay')
+claude = ROOT/'plugins/claude-code/squad'
+rule = claude/'docs/board-chat.md'
+check(rule.is_file(), 'missing '+str(rule.relative_to(ROOT)))
+if rule.is_file():
+    text = rule.read_text()
+    check(len(text) <= 2500, str(rule.relative_to(ROOT))+': over 2,500 characters ('+str(len(text))+')')
+    for label in BOARD_LABELS:
+        check(re.search(r'(?m)^'+label+r'\b', text) is not None, str(rule.relative_to(ROOT))+': no form for '+label)
+board_hooks = json.loads((claude/'hooks/hooks.json').read_text())['hooks']
+for event, groups in board_hooks.items():
+    for group in groups:
+        if any('/board-' in hook['command'] for hook in group['hooks']):
+            check(len(group['hooks']) == 1, 'hooks.json: a board hook shares its '+event+' entry')
+            check(event not in MATCHERLESS or 'matcher' not in group, 'hooks.json: board '+event+' entry has a matcher the harness ignores')
+
 names = subprocess.check_output(['git','ls-files','--cached','--others','--exclude-standard','-z'],cwd=ROOT).decode().split('\0')
 files = [ROOT/n for n in sorted(set(names)) if n and (ROOT/n).is_file()]
 # Deliberately generic: never bake a private project/person name into a public test.

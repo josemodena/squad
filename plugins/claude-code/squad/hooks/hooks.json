@@ -1,5 +1,5 @@
 {
-  "description": "Squad session context, handover summaries, worktree reminders and the activity record the conductor reads to wake an idle session. Native subagent notifications drive normal coordination; durable runtime records support recovery.",
+  "description": "Squad session context, handover summaries, worktree reminders, the activity record the conductor reads to wake an idle session, and board chat for the main PM. Native subagent notifications drive normal coordination; durable runtime records support recovery.",
   "hooks": {
     "SessionStart": [
       {
@@ -13,6 +13,16 @@
           {
             "type": "command",
             "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/activity.sh",
+            "timeout": 20
+          }
+        ]
+      },
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/board-session.sh",
             "timeout": 20
           }
         ]
@@ -44,6 +54,16 @@
             "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pre-compact.sh",
             "timeout": 60,
             "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/board-precompact.sh",
+            "timeout": 10
           }
         ]
       }

@@ -23,6 +23,7 @@ App Server services even with its timer disabled; see the launcher setup.
 - [Spec-Driven Development integration](guides/spec-driven-development.md)
 - [Codex operation and recovery](guides/codex.md)
 - [Claude Code operation and recovery](guides/claude-code.md)
+- [Board chat for the Claude Code PM](guides/board-chat.md)
 - [Upgrade to the main PM session](guides/pm-migration.md)
 - [Migration from older releases](guides/migration.md)
 - [Board backups and recovery](guides/board-backup.md)

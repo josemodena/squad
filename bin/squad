@@ -22,6 +22,7 @@ Start here:
   board restore FILE [OPTIONS]   Preview restore; apply needs project ID and plan hash
   meeting start planning|retro   Compatibility alias for start
   meeting status pm              Inspect the Claude main PM record
+  board-chat on|off|status       Claude Code: show the PM's labelled messages only
   status                         Show unfinished work and effective policy
   ready                          Explain eligibility and owned blockers
   next [--fresh]                 Ordered continuation actions
@@ -162,9 +163,12 @@ def main():
     if command == 'board' and rest and rest[0] in ('snapshot','restore','options'):
         os.execvp('bash',['bash',str(scripts/'board-backup.sh'),*rest])
     targets = {'start': 'start.sh', 'init': 'init.sh', 'git': 'gitw.sh', 'handover': 'handover.sh',
-               'runtime': 'runtime.sh', 'meeting': 'meeting.sh', 'blocker': 'blocker.sh', 'session': 'conductor-session.sh'}
+               'runtime': 'runtime.sh', 'meeting': 'meeting.sh', 'blocker': 'blocker.sh', 'session': 'conductor-session.sh',
+               'board-chat': 'board-chat.sh'}
     if command == 'session' and harness != 'codex':
         fail('managed session commands are available only for Codex')
+    if command == 'board-chat' and harness != 'claude-code':
+        fail('board chat is available only for Claude Code')
     if command == 'conductor':
         if not rest or rest[0] not in ('install', 'uninstall'):
             fail('use conductor install or conductor uninstall')

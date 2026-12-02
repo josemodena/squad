@@ -57,6 +57,28 @@ def model_config(config, harness):
     return model, effort
 
 
+def board_chat(config):
+    """True when the project has board chat on (docs/board-chat.md); off by default."""
+    return str(config.get('board_chat', 'off')).strip().lower() in ('on', 'true', 'yes', '1')
+
+
+def board_rule(scripts):
+    """The one rule file, packaged beside the launcher in the Claude Code plugin."""
+    return scripts.parent/'docs'/'board-chat.md'
+
+
+def board_settings(record, config, scripts):
+    """Board chat applies to the main Claude Code PM only: its rule and its state."""
+    if record['kind'] != 'pm' or record['harness'] != 'claude-code' or not board_chat(config):
+        return
+    rule = board_rule(scripts)
+    if not rule.is_file():
+        raise ValueError('board chat is on but its rule file is missing: '+str(rule)+'; reinstall the plugin or set board_chat: off')
+    scratch = Path(os.path.expanduser(config.get('scratch_root') or '~/.cache/squad-scratch'))
+    record['board_chat_rule'] = str(rule)
+    record['board_state'] = str(scratch/'board-chat')
+
+
 def harness_argv(record):
     prompt = record['prompt']
     if record['harness'] == 'codex':
@@ -68,6 +90,9 @@ def harness_argv(record):
     args = ['claude', '--model', record['model'], '--effort', record['effort']]
     if record.get('session_id'):
         args += ['--resume', record['session_id']]
+    if record.get('board_chat_rule'):
+        # Passed on every launch: the system prompt carries it through compaction.
+        args += ['--append-system-prompt-file', record['board_chat_rule']]
     return args + [prompt]
 
 
@@ -113,6 +138,7 @@ def launch(config, harness, kind, dry_run=False):
               'zellij_session':session, 'tab':tab, 'record_path':str(path), 'status':'prepared',
               'config':config, 'created_at':time.time()}
     record['prompt'] = prompt_for(record, scripts)
+    board_settings(record, config, scripts)
     if dry_run:
         return {'tab':tab, 'zellij_session':session, 'project':project, 'model':model,
                 'effort':effort, 'command':harness_argv(record), 'record_path':str(path)}
@@ -174,6 +200,10 @@ def run_meeting(path):
                 'SQUAD_MEETING_ID':record['id'], 'SQUAD_MEETING_RECORD':str(path),
                 'SQUAD_HARNESS':record['harness'],
                 'SQUAD_RUNTIME_DIR':str(root(record['config']))})
+    if record.get('board_state'):
+        # Only this session's board hooks act; every other session sees no state.
+        state=Path(record['board_state']);state.mkdir(parents=True,exist_ok=True,mode=0o700);state.chmod(0o700)
+        env['SQUAD_BOARD_STATE']=str(state)
     try:
         code = subprocess.call(harness_argv(record), cwd=record['project'], env=env)
     except OSError as exc:

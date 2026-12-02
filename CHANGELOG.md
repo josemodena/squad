@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+Board chat for the Project Manager, first part (Claude Code, opt-in with
+`board_chat: on`).
+
+- The rule is one file, `docs/board-chat.md` in the Claude Code plugin, at most
+  2,500 characters: five labels (DECISION, WARNING, DONE, STATUS, ANSWER), the
+  ordered questions that pick one, and a form for each. A repository check keeps
+  it under the cap and defining every label.
+- With `board_chat: on`, `squad start` passes the rule to the main PM as part of
+  its system prompt and names the session's board state in `SQUAD_BOARD_STATE`.
+  The conductor's relaunch uses the same launcher. Planning and retrospective
+  meetings, Codex, hand-opened sessions and subagents get neither.
+- New settings `board_chat` (default `off`, so an upgrade changes nothing),
+  `board_status_time` (`17:30`), `board_quiet_days` (`2`) and `board_log_days`
+  (`30`).
+- `squad board-chat on|off|status` switches the mode for the project at once and
+  shows where the work log is.
+- At session start, resume, clear and after compaction, a hook writes the mode and
+  settings for the other board hooks and reads the work log back to the PM: the
+  labelled messages of the last seven days in full, then the newest hidden
+  entries, within 9,000 characters. A PreCompact hook asks the summary to keep
+  labelled messages, open decisions and promised dates.
+- Not yet: hiding unlabelled text, writing the work log and the corrective Stop
+  hook follow, so nothing is hidden from the screen in this part.
+
 ## 0.8.0 — 2026-12-01
 
 The conductor wakes an open but idle Project Manager session (Claude Code).
