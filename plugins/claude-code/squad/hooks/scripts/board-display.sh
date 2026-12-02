@@ -24,20 +24,24 @@ LIB="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}/
 board_init || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
 
-# One jq call: the fields, the first batch's label and gate, then the delta.
-# The trailing dot keeps the delta's own final newlines through $(...).
+# One jq call: the fields, whether the batch is blank, its label and gate,
+# then the delta. A malformed index or delta fails jq, so the text shows. The
+# trailing dot keeps the delta's own final newlines through $(...).
 parsed="$(printf '%s' "$input" | jq -j "$BOARD_JQ"'
-  (.delta // "" | tostring) as $d
+  (.delta // "") as $d
   | (.index // 0) as $i
-  | (if $i == 0 then ($d | board_label) else "" end) as $l
+  | if ($d | type) != "string" or ($i | type) != "number" or $i < 0 or ($i | floor) != $i
+    then error("malformed") else . end
+  | ($d | test("\\S") | not) as $blank
+  | (if $blank then "" else ($d | board_label) end) as $l
   | [(.message_id // "" | tostring), ($i | tostring), (.final == true | tostring),
-     (.prompt_id // "" | tostring), (.session_id // "" | tostring),
+     (.prompt_id // "" | tostring), (.session_id // "" | tostring), ($blank | tostring),
      $l, (if $l != "" then ($d | board_gate($l)) else "" end)]
   | map(gsub("[\u001f\n]"; " ")) | join("\u001f"), "\n", $d, "."' 2>/dev/null)" || exit 0
 header="${parsed%%$'\n'*}"
 delta="${parsed#*$'\n'}"
 delta="${delta%.}"
-IFS=$'\x1f' read -r mid index final pid sid label gate <<<"$header"
+IFS=$'\x1f' read -r mid index final pid sid blank label gate <<<"$header"
 board_safe_id "${mid:-}" || exit 0
 
 umask 077
@@ -45,21 +49,37 @@ umask 077
 verdict_file="$BOARD_MSG_DIR/$mid.v"
 text_file="$BOARD_MSG_DIR/$mid.txt"
 
-if [ "$index" = 0 ]; then
-  verdict=hide
-  [ -n "$label" ] && [ -z "$gate" ] && verdict=show
+# Decide on this batch when it is the first, or every batch before it was
+# blank. A blank batch only defers the decision.
+verdict=""
+if [ "$index" != 0 ]; then
+  IFS=$'\x1f' read -r verdict saved_label saved_gate <"$verdict_file" 2>/dev/null || verdict=show
+fi
+if [ "$index" = 0 ] || [ "$verdict" = pending ]; then
+  if [ "$blank" = true ]; then
+    verdict=pending label="" gate=""
+  else
+    verdict=hide
+    [ -n "$label" ] && { [ -z "$gate" ] || [ "$label" = WARNING ]; } && verdict=show
+  fi
   printf '%s\x1f%s\x1f%s\n' "$verdict" "$label" "$gate" >"$verdict_file" 2>/dev/null || exit 0
   if [ -n "$label" ] && [ -n "$gate" ]; then
-    board_turn_add "$pid" demoted "$label:$gate" 2>/dev/null
+    if [ "$verdict" = show ]; then
+      board_turn_add "$pid" flagged "$label:$gate" 2>/dev/null
+    else
+      board_turn_add "$pid" demoted "$label:$gate" 2>/dev/null
+    fi
   fi
 else
-  IFS=$'\x1f' read -r verdict label gate <"$verdict_file" 2>/dev/null || verdict=show
+  label="${saved_label:-}" gate="${saved_gate:-}"
   [ "$verdict" = hide ] || verdict=show
 fi
 
 printf '%s' "$delta" >>"$text_file" 2>/dev/null
 
-if [ "$final" = true ] && [ -f "$text_file" ]; then
+if [ "$final" = true ]; then
+  # A message that cannot reach the log must reach the screen.
+  [ -f "$text_file" ] || exit 0
   board_now
   visible=false
   [ "$verdict" = show ] && visible=true
@@ -69,6 +89,8 @@ if [ "$final" = true ] && [ -f "$text_file" ]; then
     text=""
     IFS= read -r -d '' text <"$text_file"
     turn+=(logged "$(board_text_sha <<<"$text")")
+  else
+    verdict=show
   fi
   if [ "$visible" = true ]; then
     turn+=(visible "$label")
@@ -82,5 +104,5 @@ if [ "$final" = true ] && [ -f "$text_file" ]; then
   rm -f "$verdict_file" "$text_file"
 fi
 
-[ "$verdict" = hide ] && printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"MessageDisplay","displayContent":""}}'
+case "$verdict" in hide|pending) printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"MessageDisplay","displayContent":""}}' ;; esac
 exit 0

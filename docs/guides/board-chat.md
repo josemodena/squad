@@ -58,17 +58,28 @@ the PM can read it when its system prompt lacks it.
 A display hook reads the first lines of every assistant message in that session
 as they stream. The message shows only when its first word is one of the five
 labels, in capitals; an opening `**` or `# ` is allowed. "Done. All green." is
-not a label. A labelled message is hidden as well when its first three lines
-carry an internal reference (an issue or pull request number such as `#12` or
-`PR 12`, a commit hash, a `feat/`, `fix/` or `chore/` branch, or a file path) or
-when a work verb follows the label, as in "DONE: Merged the export". One link is
-allowed, so a web address is not read as a path. The first lines decide for the
-whole message, so it is never cut in half.
+not a label. The label must be the very first characters of the message: no
+other emphasis marks, quote marks or list bullets before it, so `*DONE*`,
+`> DONE` and `- DONE` all hide.
+
+A labelled message is hidden as well when its first three lines carry an
+internal reference (an issue number of three or more digits such as `#123`, a
+pull request number such as `PR 12`, a commit hash, a branch such as
+`fix/retry-export`, or a file path) or when a work verb follows the label, as in
+"DONE: Merged the export" or "DONE - merged the export". Ordinals such as "our #1
+priority" and word pairs such as "fix/workaround" are not references, and a web
+address, with or without `https://`, is not read as a path. A `WARNING` is never
+hidden by these checks: it always shows, and the check it failed is recorded in
+the log so the PM can be told.
+
+The first lines decide for the whole message, so it is never cut in half. Blank
+lines streamed before the first words are hidden and do not decide.
 
 Hiding changes the screen only. Claude, the transcript and the verbose view
-(ctrl+o) keep the original text. When the hook fails or times out, the harness
-shows the text: a failure means noise, not loss. Tool-call rows, permission
-prompts and dialogs are not assistant text, so they stay visible.
+(ctrl+o) keep the original text. When the hook fails or times out, or cannot
+write a message to the work log, the text shows: a failure means noise, not
+loss. Tool-call rows, permission prompts and dialogs are not assistant text, so
+they stay visible.
 
 A prompt hook records every prompt and where it came from: `auto` for a
 background task's notification, a wake-up the PM scheduled (starting with
@@ -105,7 +116,8 @@ local day, outside the repository. Each line is one JSON record with a schema
 version (`v`), a time in UTC (`ts`, `YYYY-MM-DDTHH:MM:SSZ`), a kind
 (`prompt`, `message`, `turn`, `block`, `feedback` or `mode`), an origin (`typed`,
 `auto` or `mixed`), whether it was shown (`visible`), its label, the check that
-hid a labelled message (`gate`: `identifier` or `activity`) and its text, cut to
+hid a labelled message or that a shown `WARNING` failed (`gate`: `identifier`
+or `activity`) and its text, cut to
 8,000 characters (4,000 for a prompt). Hooks write it, never the model's choice:
 every message the display hook sees, shown or hidden, every prompt, and every
 switch of the mode. Appends take a lock on the day's file, so two writers never

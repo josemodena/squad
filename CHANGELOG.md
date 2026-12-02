@@ -26,8 +26,9 @@ Board chat for the Project Manager, first two parts (Claude Code, opt-in with
 - A MessageDisplay hook hides every PM message whose first word is not a label,
   and every labelled one whose first three lines carry an internal reference
   (issue or pull request number, hash, branch, path) or open with a work verb.
-  The first batch decides for the whole message. Any error or timeout shows the
-  text. Hiding is display-only: Claude and the transcript keep everything.
+  A WARNING always shows; a check it fails is recorded. The first non-blank
+  batch decides for the whole message. Any error, timeout or failed log write
+  shows the text. Hiding is display-only: Claude and the transcript keep everything.
 - The hooks write the work log, `<scratch_root>/board-chat/log/YYYY-MM-DD.jsonl`:
   every message shown or hidden, every prompt with its origin (`typed`, or `auto`
   for agent notifications, `[wake]` prompts and the conductor's wake), and every

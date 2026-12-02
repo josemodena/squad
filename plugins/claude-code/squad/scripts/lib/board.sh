@@ -13,11 +13,14 @@
 #                          origin=typed|auto       one per prompt of the turn
 #                          visible=<LABEL>         one per shown message
 #                          demoted=<LABEL>:<gate>  one per demoted message
+#                          flagged=WARNING:<gate>  a WARNING that failed a check;
+#                                                  it is shown, never demoted
 #                          hidden_final=<text>     each hidden message, flattened
 #                                                  to one line; the last one counts
 #                          logged=<sha1>           each message the display logged
 #                          blocked=1               written by the Stop hook
-#   msg/<message_id>.v   show|hide \x1f label \x1f gate, the first batch's verdict
+#   msg/<message_id>.v   show|hide|pending \x1f label \x1f gate, the verdict of
+#                        the first non-blank batch (pending until one comes)
 #   msg/<message_id>.txt the message's text so far
 #   feedback             notes for the next turn, plain text
 #   status/last-visible  epoch of the last shown message
@@ -32,7 +35,12 @@ BOARD_PROMPT_CAP=4000
 #     "Done. All green." is no label; an opening "**" or "# " is allowed).
 #   board_gate($label): "identifier" or "activity" when the first three lines
 #     carry an internal reference or the label is followed by a work verb;
-#     otherwise "". One link is allowed, so URLs are not read as paths.
+#     otherwise "". An internal reference is an issue number of three or more
+#     digits ("#1 priority" is an ordinal), "PR 12", a commit hash, a branch
+#     with a separator ("fix/retry-export", not "fix/workaround") or a file
+#     path. Links are allowed: a web address, with or without its scheme, is
+#     not read as a path. The verb may follow a colon, dash, full stop or
+#     comma, in any case.
 BOARD_JQ='
 def board_head: sub("^\\s+"; "") | split("\n")[0:3] | join("\n");
 def board_label:
@@ -40,10 +48,11 @@ def board_label:
    | capture("^(\\*\\*|#+ )?(?<l>'"$BOARD_LABELS"')\\b")?.l) // "";
 def board_gate($label):
   board_head as $h
-  | ($h | gsub("https?://\\S+"; "")) as $plain
-  | if $plain | test("(^|[^&\\w])#[0-9]+\\b|\\bPR ?[0-9]+\\b|\\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\\b|\\b(feat|fix|chore)/|\\w/[\\w.-]*\\w\\.[A-Za-z]\\w{0,4}\\b")
+  | ($h | gsub("https?://\\S+"; "")
+        | gsub("(?<![\\w/.-])[\\w-]+(\\.[\\w-]+)*\\.[A-Za-z]{2,}/\\S*"; "")) as $plain
+  | if $plain | test("(^|[^&\\w])#[0-9]{3,}\\b|\\bPR ?[0-9]+\\b|\\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\\b|\\b(feat|fix|chore)/[\\w.]*[-_0-9/]|\\w/[\\w.-]*\\w\\.[A-Za-z]\\w{0,4}\\b")
     then "identifier"
-    elif $label != "" and ($h | test("^(\\*\\*|#+ )?" + $label + "\\b(\\s+[^\\n:]{0,40}:)?[\\s*:]*(Merged|Ran|Started|Finished|Reviewed|Opened|Retried|Launched|Dispatched)\\b"))
+    elif $label != "" and ($h | test("^(\\*\\*|#+ )?" + $label + "\\b(\\s+[^\\n:]{0,40}:)?[\\s*:.,\u2013\u2014-]*(?i:merged|ran|started|finished|reviewed|opened|retried|launched|dispatched|shipped|fixed|deployed|closed)\\b"))
     then "activity"
     else "" end;
 '
@@ -66,7 +75,7 @@ board_init() {
 # board_mode: the mode file's first line, or nothing.
 board_mode() {
   local line=""
-  { IFS= read -r line; } <"${BOARD_STATE:-/nonexistent}/mode" 2>/dev/null
+  { IFS= read -r line; } 2>/dev/null <"${BOARD_STATE:-/nonexistent}/mode"
   printf '%s' "$line"
 }
 

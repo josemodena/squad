@@ -123,9 +123,10 @@ class HardGates(Board):
         return record
 
     def test_internal_identifiers_demote(self):
-        for text in ('DONE: the export from #835 works.', 'WARNING: PR 12 may slip.',
-                     'DONE: shipped at a1b2c3d.', 'STATUS: feat/export is on track.',
-                     'DECISION: keep src/export.py?', 'ANSWER: yes.\nSee fix/retry.\n'):
+        for text in ('DONE: the export from #123 works.', 'STATUS: PR 12 may slip.',
+                     'DONE: shipped at a1b2c3d.', 'STATUS: feat/export-csv is on track.',
+                     'DECISION: keep src/export.py?', 'ANSWER: yes.\nSee fix/retry-export.\n',
+                     'STATUS: issue #4567 is open.', 'DONE: see docs/guides/export.md for more.'):
             self.demoted(text, 'identifier')
 
     def test_activity_verbs_after_the_label_demote(self):
@@ -134,10 +135,28 @@ class HardGates(Board):
                      'DONE Reviewed everything.'):
             self.demoted(text, 'activity')
 
+    def test_a_dash_full_stop_or_comma_before_any_case_of_the_verb_demotes(self):
+        for text in ('DONE \u2014 Merged the export.', 'DONE - Merged the export.',
+                     'DONE \u2013 Merged the export.', 'DONE. Finished the reconciliation.',
+                     'DONE, merged the two forms.', 'DONE: shipped the new form.',
+                     'DONE: Fixed the totals.', 'STATUS: deployed to staging.',
+                     'DONE: Closed the loop on invoices.'):
+            self.demoted(text, 'activity')
+
     def test_a_demotion_is_noted_in_the_turn(self):
-        record = self.demoted('WARNING: PR 12 may slip.', 'identifier')
-        self.assertEqual(record['label'], 'WARNING')
-        self.assertIn('demoted=WARNING:identifier', self.turn())
+        record = self.demoted('DONE: PR 12 is in.', 'identifier')
+        self.assertEqual(record['label'], 'DONE')
+        self.assertIn('demoted=DONE:identifier', self.turn())
+
+    def test_a_warning_always_shows_and_records_the_failed_check(self):
+        for text, gate in (('WARNING: PR 12 may slip.', 'identifier'),
+                           ('WARNING: Started late; the bank feed will miss Friday.', 'activity')):
+            self.assertTrue(self.shown(self.message(text)), text)
+            record = self.records('message')[-1]
+            self.assertEqual((record['visible'], record['label'], record['gate']), (True, 'WARNING', gate), text)
+            self.assertIn(f'flagged=WARNING:{gate}', self.turn())
+        self.assertFalse([line for line in self.turn() if line.startswith('demoted=')])
+        self.assertEqual(self.turn().count('visible=WARNING'), 2)
 
     def test_ordinary_words_numbers_and_one_link_do_not_demote(self):
         for text in ('DONE: users can now export 2026 invoices; 1234567 rows, deadbeef style.',
@@ -145,8 +164,17 @@ class HardGates(Board):
                      'STATUS 2 December: on track. Merged work is not the opening.'):
             self.assertTrue(self.shown(self.message(text)), text)
 
+    def test_short_ordinals_word_pairs_and_bare_links_do_not_demote(self):
+        for text in ('DONE: our #1 priority is live.', 'DONE: step #2 of the form is simpler.',
+                     'DONE: the #10 most asked question now has an answer.',
+                     'DONE: a quick fix/workaround is live.', 'DONE: the feat/benefit table is clearer.',
+                     'DONE: pricing is at example.com/pricing.html',
+                     'DONE: the guide is at www.example.org/help/export.html for users.'):
+            self.assertTrue(self.shown(self.message(text)), text)
+            self.assertEqual(self.records('message')[-1]['gate'], '', text)
+
     def test_only_the_first_three_lines_are_checked(self):
-        self.assertTrue(self.shown(self.message('DONE: users can now export.\nOne.\nTwo.\nSee #12.')))
+        self.assertTrue(self.shown(self.message('DONE: users can now export.\nOne.\nTwo.\nSee #123.')))
 
 
 class Streaming(Board):
@@ -162,6 +190,18 @@ class Streaming(Board):
         self.assertTrue(records['DONE: users can now export.\nDetails from #12.\nLast line']['visible'])
         self.assertFalse(records['Routine note.\nDONE: looks like a label.\n']['visible'])
         self.assertEqual(list((self.state/'msg').iterdir()), [])
+
+    def test_a_blank_first_batch_leaves_the_decision_to_the_next(self):
+        self.assertTrue(self.hidden(self.batch('\n', 'b1', 0, False, pid='p2')))
+        self.assertTrue(self.shown(self.batch('DONE: users can export.\n', 'b1', 1, True, pid='p2')))
+        self.assertTrue(self.hidden(self.batch('  \n', 'b2', 0, False)))
+        self.assertTrue(self.hidden(self.batch('\n', 'b2', 1, False)))
+        self.assertTrue(self.hidden(self.batch('Routine note.\n', 'b2', 2, False)))
+        self.assertTrue(self.hidden(self.batch('DONE: looks like a label.\n', 'b2', 3, True)))
+        records = {r['text']: r for r in self.records('message')}
+        self.assertTrue(records['\nDONE: users can export.\n']['visible'])
+        self.assertEqual(records['\nDONE: users can export.\n']['label'], 'DONE')
+        self.assertFalse(records['  \n\nRoutine note.\nDONE: looks like a label.\n']['visible'])
 
     def test_a_missing_verdict_shows_the_rest(self):
         self.assertTrue(self.shown(self.batch('Rest of a message.\n', 'c', 3, False)))
@@ -230,6 +270,46 @@ class FailOpen(Board):
     def test_an_unwritable_state_shows(self):
         (self.state/'msg').write_text('a file where a directory belongs')
         self.assertTrue(self.shown(self.batch('Routine note.')))
+
+    def day_file(self):
+        day = dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%d')
+        (self.state/'log').mkdir(mode=0o700, exist_ok=True)
+        path = self.state/'log'/f'{day}.jsonl'
+        path.touch(mode=0o600)
+        return path
+
+    @unittest.skipIf(os.geteuid() == 0, 'root writes a read-only file')
+    def test_an_unwritable_log_shows_the_message(self):
+        self.day_file().chmod(0o400)
+        self.assertTrue(self.shown(self.batch('Routine note three.', 'u3')))
+        self.assertTrue(self.hidden(self.batch('Routine start.\n', 'u4', 0, False)))
+        self.assertTrue(self.shown(self.batch('Routine end.', 'u4', 1, True)))
+
+    def test_a_held_log_lock_shows_the_message(self):
+        path = self.day_file()
+        holder = subprocess.Popen(['flock', str(path), 'sleep', '5'])
+        try:
+            time.sleep(0.3)
+            self.assertTrue(self.shown(self.batch('Routine note while locked.', 'l1')))
+        finally:
+            holder.kill()
+            holder.wait()
+        self.assertNotIn('Routine note while locked.', path.read_text())
+
+    def test_malformed_fields_show(self):
+        for payload in ({'message_id': 'x1', 'prompt_id': 'p1', 'index': '0', 'final': True,
+                         'delta': 'DONE: users can export.'},
+                        {'message_id': 'x2', 'prompt_id': 'p1', 'index': 0, 'final': True,
+                         'delta': ['DONE: users can export.']},
+                        {'message_id': 'x3', 'prompt_id': 'p1', 'index': 0, 'final': True, 'delta': 7},
+                        {'message_id': 'x4', 'prompt_id': 'p1', 'index': 1.5, 'final': True,
+                         'delta': 'Routine note.'}):
+            self.assertTrue(self.shown(self.hook('board-display.sh', payload)), payload)
+
+    def test_no_mode_file_prints_no_error(self):
+        (self.state/'mode').unlink()
+        result = self.batch('Routine note.')
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
 
 
 class Concurrency(Board):
