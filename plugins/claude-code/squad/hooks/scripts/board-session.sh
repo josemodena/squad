@@ -47,7 +47,14 @@ wake_marker="$(sed -n "s/^MARKER = '\(.*\)'$/\1/p" "$SCRIPTS/wake.py" 2>/dev/nul
 umask 077
 mkdir -p "$state" 2>/dev/null && chmod 700 "$state" 2>/dev/null || exit 0
 write() { printf '%s\n' "$2" >"$state/$1.tmp" && mv "$state/$1.tmp" "$state/$1"; }
+previous="$(head -1 "$state/mode" 2>/dev/null)"
 write mode "$mode" || exit 0
+# A changed mode is a record in the work log; `squad board-chat` writes its own.
+if [ "$previous" != "$mode" ]; then
+  # shellcheck source=../../scripts/lib/board.sh
+  ( . "$SCRIPTS/lib/board.sh" && BOARD_STATE="$state" \
+      && printf '%s' "$mode" | board_log mode auto false "" "" "" "" ) 2>/dev/null
+fi
 write config "$(printf 'status_time=%s\nquiet_days=%s\nlog_days=%s\nwake_marker=%s' \
   "$status_time" "$quiet_days" "$log_days" "$wake_marker")" || exit 0
 

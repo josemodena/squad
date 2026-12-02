@@ -18,6 +18,7 @@ its location does not identify the harness.
 | --- | --- |
 | `squad start [planning\|retro\|delivery] [--dry-run]` | Open/focus the correctly configured main PM in Zellij |
 | `squad board-chat on\|off\|status` | Claude Code: switch board chat for the main PM, or show its setting and work log |
+| `squad log [--since 2h] [--shown] [--day YYYY-MM-DD]` | Claude Code: print the board chat work log as plain text; today by default |
 | `squad --help`, `squad --version` | Help/version without settings or authentication |
 | `squad --harness codex doctor` | Read-only prerequisite checks; no agent calls |
 | `squad doctor --offline` | Skip the GitHub authentication check |

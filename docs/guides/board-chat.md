@@ -53,6 +53,28 @@ that record on resume until the conversation is compacted. So a resumed session
 keeps the rule it started with; the hook's first lines name the rule file, so
 the PM can read it when its system prompt lacks it.
 
+## What is hidden
+
+A display hook reads the first lines of every assistant message in that session
+as they stream. The message shows only when its first word is one of the five
+labels, in capitals; an opening `**` or `# ` is allowed. "Done. All green." is
+not a label. A labelled message is hidden as well when its first three lines
+carry an internal reference (an issue or pull request number such as `#12` or
+`PR 12`, a commit hash, a `feat/`, `fix/` or `chore/` branch, or a file path) or
+when a work verb follows the label, as in "DONE: Merged the export". One link is
+allowed, so a web address is not read as a path. The first lines decide for the
+whole message, so it is never cut in half.
+
+Hiding changes the screen only. Claude, the transcript and the verbose view
+(ctrl+o) keep the original text. When the hook fails or times out, the harness
+shows the text: a failure means noise, not loss. Tool-call rows, permission
+prompts and dialogs are not assistant text, so they stay visible.
+
+A prompt hook records every prompt and where it came from: `auto` for a
+background task's notification, a wake-up the PM scheduled (starting with
+`[wake]`) or the conductor's wake, and `typed` for anything else. When board chat
+is switched on while the session runs, the next prompt tells the PM.
+
 ## Switching it
 
 ```bash
@@ -80,15 +102,31 @@ nothing. It prints the setting, the mode file and where the work log is.
 
 The log lives at `<scratch_root>/board-chat/log/YYYY-MM-DD.jsonl`, one file per
 local day, outside the repository. Each line is one JSON record with a schema
-version (`v`), a time (`ts`), a kind (`prompt`, `message`, `turn`, `block`,
-`feedback` or `mode`), an origin (`typed`, `auto` or `mixed`), whether it was
-shown (`visible`), its label and its text. Hooks write it, never the model's
-choice, and the session-start hook reads it back. It is not a backup: the
+version (`v`), a time in UTC (`ts`, `YYYY-MM-DDTHH:MM:SSZ`), a kind
+(`prompt`, `message`, `turn`, `block`, `feedback` or `mode`), an origin (`typed`,
+`auto` or `mixed`), whether it was shown (`visible`), its label, the check that
+hid a labelled message (`gate`: `identifier` or `activity`) and its text, cut to
+8,000 characters (4,000 for a prompt). Hooks write it, never the model's choice:
+every message the display hook sees, shown or hidden, every prompt, and every
+switch of the mode. Appends take a lock on the day's file, so two writers never
+interleave a line. The session-start hook reads it back. It is not a backup: the
 transcript stays the complete record.
+
+To read it yourself:
+
+```bash
+squad log                  # today
+squad log --since 2h       # the last two hours, across days
+squad log --shown          # only what reached the screen
+squad log --day 2026-01-05
+```
+
+Each entry is one line, `HH:MM kind origin: text`, with `shown LABEL` or
+`hidden` after the origin for a message. Continuation lines are indented.
 
 ## Status
 
-The rule, the launch, the switch, the settings and the read-back are in place. The
-hooks that hide unlabelled text, write the log, and ask for a corrected or missing
-message follow. Until they land, a session with board chat on gets the rule and
-its log read back, but nothing is hidden from the screen.
+The rule, the launch, the switch, the settings, the read-back, hiding and the
+work log are in place. The Stop hook that asks for a corrected or missing message
+follows. Until it lands, an unlabelled reply to your own message stays hidden
+without a corrective ANSWER: read it with `squad log`.
