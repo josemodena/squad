@@ -128,6 +128,14 @@ Done}"
   : "${SQUAD_CONDUCTOR_TAB:=$(squad_slug "${SQUAD_CHIEF_OF_STAFF:-lead}")}"
   : "${SQUAD_CONDUCTOR_COMMAND:=claude}"
 
+  # Board chat (docs/board-chat.md). Off unless the project turns it on, so an
+  # upgrade never hides anybody's messages by surprise. The status time is
+  # local; the days are working days, and the log days are kept by date.
+  : "${SQUAD_BOARD_CHAT:=off}"
+  : "${SQUAD_BOARD_STATUS_TIME:=17:30}"
+  : "${SQUAD_BOARD_QUIET_DAYS:=2}"
+  : "${SQUAD_BOARD_LOG_DAYS:=30}"
+
   local path_setting
   for path_setting in SQUAD_SCRATCH_ROOT SQUAD_SSH_KEY SQUAD_TRANSCRIPTS_DIR \
                       SQUAD_MEMORY_STORE SQUAD_HARNESS_VERSION_FILE SQUAD_HARNESS_WATCHLIST; do
