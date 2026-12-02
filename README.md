@@ -115,6 +115,7 @@ necessary for a particular harness/account combination.
 | Planning, sprint review, forecasts and retrospectives | Shared role workflow | Shared role workflow |
 | Owned blockers and continuation | Visible user requests, PM repairs, guarded claims | Visible user requests, PM repairs, guarded claims |
 | Direct Project Manager conversations | Main Zellij session; explicit model/effort | Main Zellij session; explicit model/effort |
+| Show the Decider only labelled PM messages, keep the rest in a work log | No | Opt-in [board chat](docs/guides/board-chat.md) |
 | Conditional architecture and separate design review | Shared role workflow | Shared role workflow |
 | Test-driven engineering and separate code review | Shared role workflow | Shared role workflow |
 | Parallel native subagents | Yes; within harness limits | Yes; within harness limits |

@@ -29,6 +29,11 @@
   cannot reliably be attributed to overlapping jobs as separate exact costs.
 - Account-specific model aliases may be unavailable elsewhere. Configure models
   that your harness can actually select; do not silently replace an agreed model.
+- Board chat (Claude Code) hides unlabelled text from the screen only: relevance
+  stays the model's judgement, a trivial labelled message shows, tool-call rows
+  stay visible, and the hidden text remains in the transcript and verbose view.
+  It covers only PM sessions started with `squad start`. See
+  [what it cannot guarantee](../guides/board-chat.md#what-it-cannot-guarantee).
 
 Report reproducible issues with harness/version, operating system, a minimal
 configuration and redacted output. Do not upload real checkpoints or credentials.

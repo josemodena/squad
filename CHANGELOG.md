@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-Board chat for the Project Manager, first three parts (Claude Code, opt-in with
-`board_chat: on`).
+## 0.9.0 — 2026-12-02
+
+Board chat for the Project Manager (Claude Code, opt-in with `board_chat: on`).
 
 - The rule is one file, `docs/board-chat.md` in the Claude Code plugin, at most
   2,500 characters: five labels (DECISION, WARNING, DONE, STATUS, ANSWER), the
@@ -51,8 +52,23 @@ Board chat for the Project Manager, first three parts (Claude Code, opt-in with
   PM as a note for its next turn instead of onto the screen.
 - A repository check keeps the Stop hook's block reasons and notes to the labels
   the rule defines.
-- Not yet: pruning the work log after `board_log_days`, a doctor check for `jq`
-  and `flock`, and the `/squad:init` question follow in the last part.
+- The session-start hook removes day logs older than `board_log_days` and the
+  files an interrupted message or turn left once they are a day old, never
+  today's; `housekeeping.sh` lists (`--dry-run`) and prunes the same.
+- `squad doctor` checks `jq` and `flock` when board chat is on and says plainly
+  that every message shows without them; the session-start read-back says so too.
+- `/squad:init` proposes board chat on for a new project; an existing project
+  stays off until `squad board-chat on`.
+- The Stop hook reads only what each check needs (about 0.18 s with 20,000
+  records a day, down from about 0.9 s), writes the notes header once under
+  parallel stops, keeps its once-per-turn mark until a prompt hook runs for that
+  prompt again, and takes as an exception cue only wording addressed to the
+  Decider or a forecast phrase such as "at risk", so "approved" or "security
+  review passed" in a routine note no longer costs a continuation.
+- The read-back says when the shown messages filled it and hidden entries were
+  left out, and no longer lists empty turn records.
+- The project-manager, plan and retro skills link to the rule.
+- The selftest pins the PreCompact hooks to exactly the two expected.
 
 ## 0.8.0 — 2026-12-01
 

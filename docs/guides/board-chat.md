@@ -8,6 +8,9 @@ activity, such as an agent's report or a retried test, goes into a work log you
 can read when you want it.
 
 It is off unless a project turns it on, and it applies only to Claude Code.
+`/squad:init` proposes it for a new project; an existing project stays off until
+you run `squad board-chat on`. It needs `jq` and `flock` (from util-linux) on the
+machine; `squad doctor` checks both when board chat is on.
 
 ## The rule
 
@@ -101,8 +104,10 @@ harness is already continuing for a Stop hook. The first case that applies wins:
    prompt was not yours. A prompt that matches one of the session's scheduled
    prompts does not count as yours.
 3. An agent's turn showed nothing and its hidden last message names an exception
-   cue, such as "at risk" or "security": label it if you must know, otherwise end
-   with `ok`.
+   cue: wording addressed to you, such as "need your approval", "can you" or
+   "the Decider must", or one of a few forecast phrases, such as "at risk" or
+   "will miss". Label it if you must know, otherwise end with `ok`. Routine words
+   such as "approved" or "security review passed" are not cues.
 4. A DONE or STATUS was hidden by a check: rewrite it as what users can now do, or
    end with `ok`.
 5. The end-of-day STATUS is due: on a working day after `board_status_time`, when
@@ -168,8 +173,15 @@ or `activity`) and its text, cut to 8,000 characters (4,000 for a prompt). Hooks
 write it, never the model's choice: every message the display hook sees, shown or
 hidden, every prompt, every turn's end, every block and note of the Stop hook, and
 every switch of the mode. Appends take a lock on the day's file, so two writers
-never interleave a line. The session-start hook reads it back. It is not a backup: the
-transcript stays the complete record.
+never interleave a line. The session-start hook reads it back. When the shown
+messages fill the read-back, it says that hidden entries were left out. It is not
+a backup: the transcript stays the complete record.
+
+The same session-start hook keeps the log tidy. It removes day files older than
+`board_log_days` and the files an interrupted message or turn left in `turn/` and
+`msg/` once they are a day old; today's files always stay. A retention that is not
+a whole number from 1 removes no day file. `housekeeping.sh` does the same, and
+`--dry-run` lists what would go.
 
 To read it yourself:
 
@@ -183,9 +195,50 @@ squad log --day 2026-01-05
 Each entry is one line, `HH:MM kind origin: text`, with `shown LABEL` or
 `hidden` after the origin for a message. Continuation lines are indented.
 
-## Status
+## What it cannot guarantee
 
-The rule, the launch, the switch, the settings, the read-back, hiding, the work
-log and the Stop hook are in place. Still to come: pruning the log after
-`board_log_days`, a doctor check for `jq` and `flock`, and the `/squad:init`
-question. Until pruning lands, old day files stay until you remove them.
+- Relevance is still the model's judgement. If the PM writes a material warning
+  without a label in an agent's turn and no cue matches, it stays hidden: in the
+  log, not on your screen.
+- A trivial message with a label shows. Only the mechanical checks stop noise
+  that carries a label, and shown text cannot be taken back.
+- Tool-call rows, permission prompts, dialogs and harness notices are not
+  assistant text, so no hook hides them. Expect quiet text, not an empty screen.
+- Harness text that arrives as an assistant message, such as a sign-in or
+  connection error, is hidden like any unlabelled text; it stays in the work log.
+- Only a PM session started with `squad start` on Claude Code is covered. A
+  session you open by hand, a subagent and Codex get nothing.
+- The rule travels in the system prompt set at launch. Switching board chat on
+  or off changes that prompt only on a fresh start or after a compaction; until
+  then the hooks follow the switch and the next prompt tells the PM.
+- Hidden text stays in the transcript and in the verbose view (ctrl+o). Hiding
+  is for the screen, not for confidentiality.
+- When a hook fails, the text shows (noise, not loss), except the Stop hook:
+  if it fails, an unlabelled reply to you can stay hidden; `squad log` has it.
+- A turn's origin is read from the prompt's shape. A changed notification format
+  makes agent turns look typed: one extra `ok` continuation each, visible as
+  `block` records.
+
+## Checking it by hand
+
+The fixture tests run every hook against hand-built inputs. Before a release,
+check the harness itself in a throwaway project with the plugin loaded from a
+checkout (`claude --plugin-dir`), an isolated configuration directory, and the
+cheapest model or a local stand-in for the model API (`ANTHROPIC_BASE_URL`)
+that returns fixed replies; a stand-in tests the hooks, not a model's labels:
+
+1. The rule reaches the session: the request's system prompt carries it.
+2. An unlabelled reply to a typed prompt is hidden, and the Stop hook forces
+   exactly one labelled ANSWER, which shows.
+3. A labelled DONE shows and is not blocked.
+4. The prompt, display and Stop hooks see the same prompt id, and the work log
+   has every prompt, message, turn and block.
+5. The session-start read-back appears at startup, resume and after `/compact`,
+   and the compaction request carries the PreCompact steer.
+6. After `squad board-chat off` an unlabelled reply shows and nothing blocks;
+   `on` restores hiding.
+
+These need an interactive session, because headless runs print one batch per
+message and have no screen: what a hidden message leaves on screen, a long
+message streamed in several batches, the verbose view (ctrl+o), a background
+agent's report, and a real scheduled wake or end-of-day STATUS.
