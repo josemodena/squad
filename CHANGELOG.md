@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Board chat for the Project Manager, first two parts (Claude Code, opt-in with
+Board chat for the Project Manager, first three parts (Claude Code, opt-in with
 `board_chat: on`).
 
 - The rule is one file, `docs/board-chat.md` in the Claude Code plugin, at most
@@ -26,7 +26,8 @@ Board chat for the Project Manager, first two parts (Claude Code, opt-in with
 - A MessageDisplay hook hides every PM message whose first word is not a label,
   and every labelled one whose first three lines carry an internal reference
   (issue or pull request number, hash, branch, path) or open with a work verb.
-  A WARNING always shows; a check it fails is recorded. The first non-blank
+  A WARNING always shows; a check it fails is recorded and noted to the PM at
+  its next turn. The first non-blank
   batch decides for the whole message. Any error, timeout or failed log write
   shows the text. Hiding is display-only: Claude and the transcript keep everything.
 - The hooks write the work log, `<scratch_root>/board-chat/log/YYYY-MM-DD.jsonl`:
@@ -35,8 +36,23 @@ Board chat for the Project Manager, first two parts (Claude Code, opt-in with
   switch of the mode. Appends are locked, so parallel writers keep whole lines.
 - `squad log [--since 2h] [--shown] [--day YYYY-MM-DD]` prints the log as plain
   text.
-- Not yet: the corrective Stop hook follows, so an unlabelled reply to a typed
-  message stays hidden in this part.
+- A Stop hook closes each PM turn. It writes a `turn` record with the final
+  message when the display hook did not log it, and asks the PM to continue at
+  most once per turn, only where hiding would lose something: a DECISION or
+  ANSWER hidden by a check; a typed prompt with nothing shown (a prompt matching
+  one of the session's scheduled prompts is not counted); an agent's turn whose
+  hidden last message names an exception cue; a DONE or STATUS hidden by a check;
+  and the end-of-day STATUS, or an on-track line after `board_quiet_days` quiet
+  working days, asked once a day. A WARNING that failed a check, and every other
+  check on a shown message, becomes a note the prompt hook hands to the PM once
+  at its next turn. No reason or note asks the PM to account for its own slips.
+  On any failure it blocks nothing.
+- With board chat on, the unsaved-work warning at the end of a turn goes to the
+  PM as a note for its next turn instead of onto the screen.
+- A repository check keeps the Stop hook's block reasons and notes to the labels
+  the rule defines.
+- Not yet: pruning the work log after `board_log_days`, a doctor check for `jq`
+  and `flock`, and the `/squad:init` question follow in the last part.
 
 ## 0.8.0 — 2026-12-01
 
