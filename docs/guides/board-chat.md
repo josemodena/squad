@@ -127,8 +127,11 @@ for its own slips. With board chat on, the unsaved-work warning at the end of a
 turn also goes to the PM as a note instead of onto your screen.
 
 On any failure, such as a missing `jq` or unreadable state, the hook blocks
-nothing and the turn ends. That is the one failure that can leave an unlabelled
-reply to you hidden; `squad log` still has it.
+nothing and the turn ends, so an unlabelled reply to you can stay hidden; `squad
+log` still has it. The other way is the prompt id the hooks share: if the Stop
+hook gets none, it never blocks, and if it gets a different one from the prompt
+and display hooks, it cannot see what the turn hid and asks once for a reply on
+every turn instead.
 
 ## Switching it
 
@@ -161,11 +164,11 @@ version (`v`), a time in UTC (`ts`, `YYYY-MM-DDTHH:MM:SSZ`), a kind
 (`prompt`, `message`, `turn`, `block`, `feedback` or `mode`), an origin (`typed`,
 `auto` or `mixed`), whether it was shown (`visible`), its label, the check that
 hid a labelled message or that a shown `WARNING` failed (`gate`: `identifier`
-or `activity`) and its text, cut to
-8,000 characters (4,000 for a prompt). Hooks write it, never the model's choice:
-every message the display hook sees, shown or hidden, every prompt, every turn's
-end, every block and note of the Stop hook, and every switch of the mode. Appends take a lock on the day's file, so two writers never
-interleave a line. The session-start hook reads it back. It is not a backup: the
+or `activity`) and its text, cut to 8,000 characters (4,000 for a prompt). Hooks
+write it, never the model's choice: every message the display hook sees, shown or
+hidden, every prompt, every turn's end, every block and note of the Stop hook, and
+every switch of the mode. Appends take a lock on the day's file, so two writers
+never interleave a line. The session-start hook reads it back. It is not a backup: the
 transcript stays the complete record.
 
 To read it yourself:

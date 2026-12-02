@@ -79,14 +79,14 @@ IFS=$'\x1f' read -r pid sid active <<<"$header"
 
 # --- the turn file ------------------------------------------------------------
 origin=typed blocked=0 hidden_final=""
-shown=() demoted=() flagged=() logged=()
+shown=() demoted=() flagged=() logged=() ordered=()
 if board_safe_id "$pid"; then
   origin="$(board_turn_origin "$pid")"
   board_turn_lines "$pid"
   for line in "${BOARD_TURN_LINES[@]}"; do
     case "$line" in
-      visible=*) shown+=("${line#*=}") ;;
-      demoted=*) demoted+=("${line#*=}") ;;
+      visible=*) shown+=("${line#*=}") ordered+=("$line") ;;
+      demoted=*) demoted+=("${line#*=}") ordered+=("$line") ;;
       flagged=*) flagged+=("${line#*=}") ;;
       hidden_final=*) hidden_final="${line#*=}" ;;
       logged=*) logged+=("${line#*=}") ;;
@@ -143,7 +143,8 @@ result="$(jq -c "$BOARD_JQ"'
     | [ (if ($first | words) > 25 then $n_first | fill({label: $l, n: ($first | words)}) else empty end),
         (if (($l == "DONE" or $l == "STATUS") and $n > 120) or (($l == "DECISION" or $l == "WARNING") and $n > 180)
          then $n_long | fill({label: $l, n: $n}) else empty end),
-        (if ($refs | length) > 0 then $n_refs | fill({label: $l, refs: ($refs | quoted)}) else empty end),
+        # A WARNING flagged for a reference already gets the flag note.
+        (if ($refs | length) > 0 and (($l == "WARNING" and $m.gate == "identifier") | not) then $n_refs | fill({label: $l, refs: ($refs | quoted)}) else empty end),
         (if ($vs | length) > 0 then $n_verbs | fill({label: $l, verbs: ($vs | quoted)}) else empty end),
         (if ($l == "DECISION" or $l == "WARNING") and ($t | test("need from you|if i hear nothing"; "i") | not)
          then $n_ask | fill({label: $l}) else empty end),
@@ -189,13 +190,18 @@ why() {
   esac
 }
 fill_label() { local r="${1//%label%/$2}"; printf '%s' "${r//%why%/$(why "$3")}"; }
-# A demotion counts until a message with the same label is shown in the turn.
+# A demotion counts until a message with the same label is shown after it in
+# the turn; the turn file is append-only, so its order is the turn's order.
 first_demoted() {  # labels...: the first such demotion not resent, as LABEL:gate
-  local d s resent
-  for d in "${demoted[@]}"; do
+  local i j d resent
+  for ((i = 0; i < ${#ordered[@]}; i++)); do
+    [[ "${ordered[i]}" == demoted=* ]] || continue
+    d="${ordered[i]#demoted=}"
     case " $* " in *" ${d%%:*} "*) ;; *) continue ;; esac
     resent=0
-    for s in "${shown[@]}"; do [ "$s" = "${d%%:*}" ] && resent=1; done
+    for ((j = i + 1; j < ${#ordered[@]}; j++)); do
+      [ "${ordered[j]}" = "visible=${d%%:*}" ] && { resent=1; break; }
+    done
     [ "$resent" = 0 ] && { printf '%s' "$d"; return 0; }
   done
   return 1
@@ -248,10 +254,13 @@ if [ -z "$reason" ] && [ "$no_block" = 0 ] && working "$now"; then
       covered="$(date -d "$today -1 day" +%Y-%m-%d)"
       while [ "$(date -d "$covered" +%u)" -gt 5 ]; do covered="$(date -d "$covered -1 day" +%Y-%m-%d)"; done
     fi
-    due="$(date -d "$covered $status_time" +%s)"
+    # Today, any STATUS shown today settles it; a day being caught up needs
+    # one shown since that day's time.
+    since="$(date -d "$covered $status_time" +%s)"
+    [ "$covered" = "$today" ] && since="$(date -d "$today" +%s)"
     if [ ! -e "$BOARD_STATUS_DIR/asked-$covered" ] \
        && [ "$(any_since 0 "$activity" $(files_from "$covered" "$covered"))" = true ] \
-       && [ "$(any_since "$due" "$shown_status" $(files_from "$covered"))" = false ]; then
+       && [ "$(any_since "$since" "$shown_status" $(files_from "$covered"))" = false ]; then
       asked="$covered"
       if [ "$covered" = "$today" ]; then
         status_reason="${R_STATUS_TODAY//%log%/$log/$today.jsonl}"

@@ -318,6 +318,28 @@ class TheBlocks(StopFixture):
         self.assertIn('internal reference', reason)
         self.assertIn('hidden', reason)
 
+    def test_a_demoted_decision_after_a_shown_one_is_sent_again(self):
+        # Only a DECISION shown after the demotion counts as sending it again.
+        self.ask('go')
+        self.say('DECISION by 4 December: ship the export now? Need from you: yes or no.')
+        self.say('DECISION by 5 December: drop #123 from scope? Need from you: yes or no.')
+        turn = self.turn()
+        self.assertLess(turn.index('visible=DECISION'), turn.index('demoted=DECISION:identifier'))
+        reason = self.block(self.stop('DECISION by 5 December: drop #123 from scope?'))
+        self.assertIn('DECISION', reason)
+        self.assertIn('internal reference', reason)
+
+    def test_a_decision_whose_label_was_split_across_batches_is_sent_again(self):
+        # The display hook holds the split label, so the Stop hook sees the demotion.
+        self.ask(NOTE)
+        for index, delta in enumerate(['DEC', 'ISION by 4 December: ship #123 now?']):
+            payload = {'session_id': 'fixture', 'prompt_id': 'turn-1', 'hook_event_name': 'MessageDisplay',
+                       'message_id': 'split', 'index': index, 'final': index == 1, 'delta': delta}
+            self.assertEqual(self.hook('board-display.sh', payload).returncode, 0)
+        reason = self.block(self.stop('DECISION by 4 December: ship #123 now?'))
+        self.assertIn('DECISION', reason)
+        self.assertIn('internal reference', reason)
+
     def test_a_demotion_for_a_work_verb_says_so(self):
         text = 'ANSWER: Merged the draft; it is in.'
         self.ask()
@@ -355,6 +377,15 @@ class TheBlocks(StopFixture):
         self.assertIn('internal reference', notes)
         [record] = self.records('feedback')
         self.assertIn('WARNING', record['text'])
+
+    def test_a_flagged_warning_gets_one_note_about_its_reference(self):
+        text = 'WARNING: the export in #123 may miss Friday 4 December.\nNeed from you: nothing.'
+        self.ask(NOTE)
+        self.say(text)
+        self.no_block(self.stop(text))
+        lines = [line for line in self.feedback().splitlines() if line.startswith('- ')]
+        self.assertEqual([line for line in lines if 'internal reference' in line],
+                         [lines[0]], lines)
 
     def test_a_flagged_warning_is_noted_once_across_a_block(self):
         self.ask()
@@ -431,6 +462,14 @@ class TheStatus(StopFixture):
                             'Need from you: nothing.', 'STATUS', pid='w0',
                             when=WEDNESDAY.replace(hour=17, minute=45)), day=WEDNESDAY)
         self.no_block(self.stop_auto(WEDNESDAY, 'w1'))
+
+    def test_a_status_shown_earlier_the_same_day_settles_it(self):
+        self.active_day(WEDNESDAY)
+        self.log(self.shown('STATUS 2 December: the export is on track for Friday 4 December.\n'
+                            'Need from you: nothing.', 'STATUS', pid='w0',
+                            when=WEDNESDAY.replace(hour=15)), day=WEDNESDAY)
+        self.no_block(self.stop_auto(WEDNESDAY, 'w1'))
+        self.assertFalse((self.state/'status'/('asked-'+self.day(WEDNESDAY))).exists())
 
     def test_not_on_a_weekend(self):
         saturday = WEDNESDAY + dt.timedelta(days=3)

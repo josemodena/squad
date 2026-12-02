@@ -203,6 +203,44 @@ class Streaming(Board):
         self.assertEqual(records['\nDONE: users can export.\n']['label'], 'DONE')
         self.assertFalse(records['  \n\nRoutine note.\nDONE: looks like a label.\n']['visible'])
 
+    def test_a_label_split_across_batches_holds_the_decision(self):
+        # The held text is shown with the batch that decides, so nothing is lost.
+        self.assertTrue(self.hidden(self.batch('DEC', 's1', 0, False)))
+        result = self.batch('ISION by 4 December: ship the export now?\n', 's1', 1, False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['hookSpecificOutput']['displayContent'],
+                         'DECISION by 4 December: ship the export now?\n')
+        self.assertTrue(self.shown(self.batch('Need from you: yes or no.', 's1', 2, True)))
+        self.assertTrue(self.hidden(self.batch('\n**WA', 's2', 0, False)))
+        self.assertTrue(self.hidden(self.batch('RN', 's2', 1, False)))
+        result = self.batch('ING**: Friday may slip.', 's2', 2, True)
+        self.assertEqual(json.loads(result.stdout)['hookSpecificOutput']['displayContent'],
+                         '\n**WARNING**: Friday may slip.')
+        records = {r['text']: r for r in self.records('message')}
+        record = records['DECISION by 4 December: ship the export now?\nNeed from you: yes or no.']
+        self.assertTrue(record['visible'])
+        self.assertEqual(record['label'], 'DECISION')
+        self.assertEqual(records['\n**WARNING**: Friday may slip.']['label'], 'WARNING')
+        self.assertEqual(self.turn().count('visible=DECISION'), 1)
+        self.assertIn('visible=WARNING', self.turn())
+
+    def test_a_split_label_that_fails_a_check_is_demoted(self):
+        self.assertTrue(self.hidden(self.batch('DEC', 'd1', 0, False)))
+        self.assertTrue(self.hidden(self.batch('ISION by 4 December: ship #123 now?', 'd1', 1, True)))
+        self.assertIn('demoted=DECISION:identifier', self.turn())
+        [record] = self.records('message')
+        self.assertEqual((record['label'], record['gate'], record['visible']),
+                         ('DECISION', 'identifier', False))
+
+    def test_a_prefix_with_more_text_after_it_decides_at_once(self):
+        self.assertTrue(self.hidden(self.batch('DEC is short for December.', 'x1', 0, False)))
+        self.assertTrue(self.hidden(self.batch('DONE: users can export.', 'x1', 1, True)))
+        self.assertTrue(self.hidden(self.batch('DO', 'x2', 0, True)))
+        records = {r['text']: r for r in self.records('message')}
+        self.assertFalse(records['DEC is short for December.DONE: users can export.']['visible'])
+        self.assertFalse(records['DO']['visible'])
+        self.assertEqual(records['DO']['label'], '')
+
     def test_a_missing_verdict_shows_the_rest(self):
         self.assertTrue(self.shown(self.batch('Rest of a message.\n', 'c', 3, False)))
 
