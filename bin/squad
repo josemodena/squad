@@ -144,7 +144,7 @@ def doctor(harness, args):
     if harness == 'claude-code' and found and board_chat_on(found):
         missing = [c for c in ('jq', 'flock') if shutil.which(c) is None]
         result(not missing, 'board chat: jq and flock' if not missing else
-               'board chat is on, but ' + ' and '.join(missing) + ' is missing: every message shows and the work log '
+               'board chat is on, but ' + ' and '.join(missing) + (' are' if len(missing) > 1 else ' is') + ' missing: every message shows and the work log '
                'is not kept until it is installed (flock comes with util-linux)')
     if harness == 'claude-code':
         print('NOTE Claude quota needs a separate usage collector; see docs/reference/configuration.md')

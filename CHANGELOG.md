@@ -56,19 +56,39 @@ Board chat for the Project Manager (Claude Code, opt-in with `board_chat: on`).
   files an interrupted message or turn left once they are a day old, never
   today's; `housekeeping.sh` lists (`--dry-run`) and prunes the same.
 - `squad doctor` checks `jq` and `flock` when board chat is on and says plainly
-  that every message shows without them; the session-start read-back says so too.
+  that every message shows without them ("jq and flock are missing" when both
+  are); the session-start read-back says so too.
 - `/squad:init` proposes board chat on for a new project; an existing project
   stays off until `squad board-chat on`.
 - The Stop hook reads only what each check needs (about 0.18 s with 20,000
   records a day, down from about 0.9 s), writes the notes header once under
   parallel stops, keeps its once-per-turn mark until a prompt hook runs for that
   prompt again, and takes as an exception cue only wording addressed to the
-  Decider or a forecast phrase such as "at risk", so "approved" or "security
-  review passed" in a routine note no longer costs a continuation.
+  Decider ("need a decision", "should I", "waiting on you", the word "decider"
+  but not an `action-for-decider` label) or a forecast or exposure word such as
+  "at risk", "exposed" or "overrun", so "approved" or "security review passed"
+  in a routine note no longer costs a continuation.
+- Harness messages always show. A PM message that starts with one of the
+  harness's own error prefixes (`API Error`, `Not logged in`, `Invalid API key`,
+  `OAuth token`, `Prompt is too long`, `Credit balance is too low`,
+  `Request timed out`, `You've hit your`, `You've reached your`,
+  `You're out of usage`, `Claude AI usage limit`) shows whatever its label and
+  is logged with the gate `harness`; a prefix split across batches or after a
+  blank batch is held to the next batch. It counts for no Stop check and does
+  not end a quiet spell.
+- A StopFailure hook writes a `failure` record with the error kind and the
+  harness's error text when a PM turn ends on an API error; `squad log` and the
+  session-start read-back say the turn failed. No corrective reply follows a
+  failed turn.
+- A session start caused by compaction keeps the `turn/` and `msg/` files, so a
+  long turn keeps its once-per-turn mark; startup, resume and clear prune them.
+- `/squad:init` keeps an existing project's `board_chat` value on a re-run, or
+  writes `off` when the key is missing.
 - The read-back says when the shown messages filled it and hidden entries were
   left out, and no longer lists empty turn records.
 - The project-manager, plan and retro skills link to the rule.
-- The selftest pins the PreCompact hooks to exactly the two expected.
+- The selftest pins the PreCompact hooks to exactly the two expected, and the
+  StopFailure hooks to the activity record and the board chat failure record.
 
 ## 0.8.0 — 2026-12-01
 

@@ -67,6 +67,10 @@ questions, in order:
 Copy `${CLAUDE_PLUGIN_ROOT}/skills/init/assets/squad.local.md` to
 `.claude/squad.local.md` in the project and replace every value with the
 answers. Keep the shape: a list stays a list. Put nothing secret in it.
+The template says `board_chat: on`, which is the answer for a new project
+only. When re-running on a project that already has a settings file, its
+existing `board_chat` value is kept, and `board_chat: off` is written when the
+key is missing, so a re-run never switches board chat on.
 
 Create the two release-review files named in step 12, if any: put the version
 currently installed in one, and one watch-list term per line in the other.

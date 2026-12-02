@@ -8,12 +8,13 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
 import unittest
 
-from test_board_chat import Fixture, PLUGIN, ROOT, record
+from test_board_chat import Fixture, HOOKS, PLUGIN, ROOT, record
 from test_board_stop import NOTE, StopFixture, WEDNESDAY, epoch
 
 DAY = 86400
@@ -40,8 +41,8 @@ class Housekeeping(Fixture):
         os.utime(path, (when, when))
         return path
 
-    def start(self, **env):
-        result = self.hook('board-session.sh', **env)
+    def start(self, payload=None, **env):
+        result = self.hook('board-session.sh', payload, **env)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
@@ -90,6 +91,30 @@ class Housekeeping(Fixture):
             self.assertFalse(path.exists(), path.name)
         for path in fresh:
             self.assertTrue(path.exists(), path.name)
+
+    def test_a_compaction_keeps_a_long_turn_s_leftovers(self):
+        # A session start caused by compaction can fall inside a turn: its turn file
+        # and once-per-turn mark stay, so a later stop of that turn never blocks twice.
+        kept = [self.state/'turn'/'p-long', self.state/'turn'/'p-long.blocked', self.state/'msg'/'m-long.v']
+        for path in kept:
+            path.write_text('x\n')
+            self.age(path, 2*DAY)
+        self.start(payload={'session_id': 'fixture', 'source': 'compact'})
+        for path in kept:
+            self.assertTrue(path.exists(), path.name)
+        for source in ('startup', 'resume', 'clear'):
+            for path in kept:
+                path.write_text('x\n')
+                self.age(path, 2*DAY)
+            self.start(payload={'session_id': 'fixture', 'source': source})
+            for path in kept:
+                self.assertFalse(path.exists(), source + ' ' + path.name)
+
+    def test_a_compaction_still_prunes_old_day_logs(self):
+        self.write_settings('board_chat: on\nboard_log_days: 5\n')
+        old = self.day_file(9)
+        self.start(payload={'session_id': 'fixture', 'source': 'compact'})
+        self.assertFalse(old.exists())
 
     def test_it_prunes_with_the_mode_off_too(self):
         self.write_settings('board_chat: off\nboard_log_days: 2\n')
@@ -171,6 +196,16 @@ class TheToolChecks(Fixture):
         self.write_settings('board_chat: off\n')
         self.assertEqual(self.board_line(self.doctor().stdout), [])
 
+    def test_two_missing_tools_are_named_with_are(self):
+        bare = path_without('flock', 'jq')
+        self.addCleanup(shutil.rmtree, bare, True)
+        [line] = self.board_line(self.doctor(PATH=str(bare)).stdout)
+        self.assertIn('jq and flock are missing', line)
+        self.assertIn('flock is missing', self.board_line(self.doctor(PATH=str(self.bare)).stdout)[0])
+        result = self.hook('board-session.sh', PATH=str(bare))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('jq and flock are missing', result.stdout)
+
     def test_session_start_tells_the_pm_when_a_tool_is_missing(self):
         result = self.hook('board-session.sh', PATH=str(self.bare))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -179,6 +214,26 @@ class TheToolChecks(Fixture):
 
 
 class TheInitQuestion(unittest.TestCase):
+    def step(self, number):
+        skill = (PLUGIN/'skills/init/SKILL.md').read_text()
+        match = re.search(r'(?ms)^### ' + str(number) + r'\. .*?(?=^### )', skill)
+        self.assertIsNotNone(match, f'no step {number}')
+        return ' '.join(match.group(0).split())
+
+    def test_writing_the_settings_keeps_an_existing_project_s_board_chat_value(self):
+        # The template carries board_chat: on, and step 3 copies it and fills in the
+        # answers; an existing project is never asked, so step 3 itself must say what
+        # it gets, or the copy would switch board chat on.
+        template = (PLUGIN/'skills/init/assets/squad.local.md').read_text()
+        self.assertRegex(template, r'(?m)^board_chat: on$')
+        write = self.step(3)
+        self.assertIn('existing `board_chat` value is kept', write)
+        self.assertIn('`board_chat: off` is written when the key is missing', write)
+        # It comes before the copy is filled in, not after the file is written.
+        self.assertLess(write.index('`board_chat`'), write.index('Create the two release-review files'))
+        # And the question agrees: an existing project is not asked.
+        self.assertIn('already has a settings file, do not ask', self.step(2))
+
     def test_a_new_project_is_offered_board_chat_on_and_an_existing_one_stays_off(self):
         skill = (PLUGIN/'skills/init/SKILL.md').read_text()
         self.assertRegex(skill, r'\*\*Board chat\*\*')
@@ -243,25 +298,66 @@ class TheCues(StopFixture):
                                   'The reviewer approved the change and it is merged.',
                                   'Kept the confidential fixture out of the package.',
                                   'Legal wording in the footer updated as planned.',
-                                  'The retry slipped past the flaky step and passed.')):
+                                  'The retry slipped past the flaky step and passed.',
+                                  'Review passed; approved and merged.',
+                                  'Security review passed.',
+                                  'The release slipped past Friday.',
+                                  'I will run the tests and then you can see the result.',
+                                  'Labelled the piece action-for-decider as planned.')):
             pid = f'routine-{i}'
             self.ask(NOTE, pid=pid)
             self.say(note, pid=pid)
             self.no_block(self.stop(note, pid=pid))
 
+    def asks(self, note, cue, pid):
+        self.ask(NOTE, pid=pid)
+        self.say(note, pid=pid)
+        reason = self.block(self.stop(note, pid=pid))
+        self.assertIn(f"'{cue}'", reason.lower())
+
     def test_wording_addressed_to_the_decider_still_asks(self):
         for i, (note, cue) in enumerate((('I need your approval for the extra spend.', 'need your approval'),
                                          ('The Decider must choose the launch date.', 'the decider must'),
                                          ('Can you confirm the supplier by Friday?', 'can you'),
-                                         ('The export is now at risk for Friday.', 'at risk'))):
-            pid = f'cue-{i}'
-            self.ask(NOTE, pid=pid)
-            self.say(note, pid=pid)
-            reason = self.block(self.stop(note, pid=pid))
-            self.assertIn(f"'{cue}'", reason.lower())
+                                         ('The export is now at risk for Friday.', 'at risk'),
+                                         ('Waiting on the Decider to approve the scope change.',
+                                          'waiting on the decider'),
+                                         ('Blocked until the decider replies.', 'decider'),
+                                         ('Customer data was exposed in the log output.', 'exposed'))):
+            self.asks(note, cue, f'cue-{i}')
+
+    def test_the_word_decider_on_its_own_asks(self):
+        self.asks('Blocked until the decider replies.', 'decider', 'cue-decider')
+
+    def test_a_hyphenated_decider_label_is_not_a_cue(self):
+        note = 'Moved the piece under action-for-decider; nothing else changed.'
+        self.ask(NOTE, pid='cue-label')
+        self.say(note, pid='cue-label')
+        self.no_block(self.stop(note, pid='cue-label'))
+
+    def test_need_a_decision_asks(self):
+        self.asks('I need a decision on whether to drop the import.', 'need a decision', 'cue-need')
+
+    def test_should_i_and_shall_i_ask(self):
+        self.asks('Should I merge now or wait?', 'should i', 'cue-should')
+        self.asks('Shall I drop the import?', 'shall i', 'cue-shall')
+
+    def test_waiting_on_or_for_you_or_the_decider_asks(self):
+        self.asks('Waiting for you before the release.', 'waiting for you', 'cue-wait-you')
+        self.asks('Still waiting for the decider on the scope.', 'waiting for the decider', 'cue-wait-decider')
+
+    def test_exposed_leaked_and_overrun_ask(self):
+        self.asks('Customer data was exposed in the log output.', 'exposed', 'cue-exposed')
+        self.asks('A token leaked into the build output.', 'leaked', 'cue-leaked')
+        self.asks('Overrun of 30% on the sprint budget.', 'overrun', 'cue-overrun')
 
 
 class TheOncePerTurnMark(StopFixture):
+    def test_the_mark_is_looked_up_only_for_a_safe_id(self):
+        text = (HOOKS/'board-stop.sh').read_text()
+        [line] = [l for l in text.splitlines() if '.blocked" ]' in l and '-e' in l]
+        self.assertIn('board_safe_id "$pid"', line)
+
     def test_the_mark_survives_a_later_stop_of_the_same_prompt(self):
         self.ask()
         self.say('Yes, Friday holds.')

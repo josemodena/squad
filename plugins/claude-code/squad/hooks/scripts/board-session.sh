@@ -15,7 +15,8 @@ set -uo pipefail
 
 # Read the hook's input first, on every path. Since Claude Code 2.1.299 an
 # action the harness cannot hand to a hook is refused, not let through.
-[ -t 0 ] || timeout 5 cat >/dev/null 2>&1 || true
+input=""
+[ -t 0 ] || input="$(timeout 5 cat 2>/dev/null)" || true
 
 state="${SQUAD_BOARD_STATE:-}"
 [ -n "$state" ] || exit 0
@@ -56,7 +57,12 @@ if [ "$previous" != "$mode" ]; then
 fi
 # Housekeeping, here because a session start is rare and cheap to extend: the
 # day logs past board_log_days and what interrupted turns and messages left.
-( . "$SCRIPTS/lib/board.sh" && BOARD_STATE="$state" && board_prune "$log_days" ) 2>/dev/null
+# A compaction can fall inside a long turn, so it keeps the turn and message
+# files (and the once-per-turn mark); startup, resume and clear prune them.
+start_source="$(printf '%s' "$input" | jq -r '.source? // "" | strings' 2>/dev/null)"
+leftovers=prune
+[ "$start_source" = compact ] && leftovers=keep
+( . "$SCRIPTS/lib/board.sh" && BOARD_STATE="$state" && board_prune "$log_days" "" "$leftovers" ) 2>/dev/null
 write config "$(printf 'status_time=%s\nquiet_days=%s\nlog_days=%s\nwake_marker=%s' \
   "$status_time" "$quiet_days" "$log_days" "$wake_marker")" || exit 0
 
@@ -66,12 +72,14 @@ if [ "$mode" = off ]; then
 fi
 
 # Without these the board hooks fail open: say so plainly rather than hide nothing silently.
-missing=""
+missing="" verb=is
 for tool in jq flock; do
-  command -v "$tool" >/dev/null 2>&1 || missing="${missing:+$missing and }$tool"
+  command -v "$tool" >/dev/null 2>&1 && continue
+  [ -n "$missing" ] && verb=are
+  missing="${missing:+$missing and }$tool"
 done
 if [ -n "$missing" ]; then
-  printf 'Board chat is on, but %s is missing on this machine, so every message shows and the work log is not kept. Write as usual until it is installed and the session is started again.\n' "$missing"
+  printf 'Board chat is on, but %s %s missing on this machine, so every message shows and the work log is not kept. Write as usual until it is installed and the session is started again.\n' "$missing" "$verb"
   exit 0
 fi
 
@@ -111,7 +119,9 @@ jq -n -r --arg header "$header" --argjson cap "$CAP" --argjson note "$NOTE_CHARS
   def first: (capture("<summary>(?<s>[^<]*)</summary>").s // (sub("^\\s+"; "") | split("\n")[0]));
   def short: if .kind == "prompt" then (text | first) else (text | gsub("\\s+"; " ")) end
              | if length > $note then .[0:$note] + "..." else . end;
-  def entry($t): "\(when) \(.kind // "entry") \(.origin // "unknown"): \($t)";
+  def entry($t):
+    if .kind == "failure" then "\(when) failure \(.origin // "unknown") turn failed (\(.gate // "unknown")): \($t)"
+    else "\(when) \(.kind // "entry") \(.origin // "unknown"): \($t)" end;
   # Lines go in while they fit; the line that does not is cut, and the rest is left out.
   def fill($lines; $limit):
     reduce $lines[] as $line (.;

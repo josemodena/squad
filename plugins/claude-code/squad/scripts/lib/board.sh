@@ -30,6 +30,12 @@
 #                        for that id again
 
 BOARD_LABELS='DECISION|WARNING|DONE|STATUS|ANSWER'
+# How the harness's own messages start: sign-in, API, usage and credit errors.
+# It writes them as assistant text, so the display hook would hide them; one
+# that starts with any of these always shows. This is the one list.
+BOARD_HARNESS="API Error|Not logged in|Invalid API key|OAuth token|Prompt is too long"
+BOARD_HARNESS+="|Credit balance is too low|Request timed out|You've hit your|You've reached your"
+BOARD_HARNESS+="|You're out of usage|Claude AI usage limit"
 BOARD_TEXT_CAP=8000
 BOARD_PROMPT_CAP=4000
 
@@ -47,6 +53,10 @@ BOARD_PROMPT_CAP=4000
 #   board_refs: every internal reference in the whole text (the Stop hook's
 #     notes), by the same definition; board_verbs: every work verb that opens
 #     a sentence or a list item.
+#   board_harness: the text, after leading space, starts with a harness
+#     prefix (a typographic apostrophe counts as a plain one);
+#     board_harness_partial: it is a proper start of one, so more text could
+#     make it one.
 BOARD_JQ='
 def board_head: sub("^\\s+"; "") | split("\n")[0:3] | join("\n");
 def board_label:
@@ -65,6 +75,11 @@ def board_gate($label):
     else "" end;
 def board_refs: [board_plain | match(board_ref_re; "g").string] | unique;
 def board_verbs: [scan("(?:^|[.!?]\\s+|\\n[-*\\s]*)((?i:" + board_verb_re + "))\\b") | .[0]] | unique;
+def board_harness_text: sub("^\\s+"; "") | gsub("\u2019"; "\u0027");
+def board_harness_list: "'"$BOARD_HARNESS"'" | split("|");
+def board_harness: board_harness_text as $t | any(board_harness_list[]; . as $p | $t | startswith($p));
+def board_harness_partial:
+  board_harness_text as $t | $t != "" and any(board_harness_list[]; startswith($t) and . != $t);
 '
 
 # board_init: set the paths; succeed only when this session runs board chat
@@ -148,12 +163,13 @@ board_append() {
   return "$status"
 }
 
-# board_prune DAYS [--dry-run|--verbose]: remove the day logs and the
-# status marks older than DAYS days (a whole number from 1; anything else
+# board_prune DAYS [--dry-run|--verbose|""] [keep]: remove the day logs and
+# the status marks older than DAYS days (a whole number from 1; anything else
 # prunes no log), and the turn/ and msg/ files not written for a day, which
-# interrupted turns and messages leave. Today's files always stay. Each
-# listing is bounded by timeout; an entry that cannot go is left. Silent
-# unless asked to say what goes. Not for the display hook's hot path.
+# interrupted turns and messages leave; "keep" leaves those (a compaction can
+# fall inside a long turn). Today's files always stay. Each listing is
+# bounded by timeout; an entry that cannot go is left. Silent unless asked to
+# say what goes. Not for the display hook's hot path.
 board_prune() {
   local days="$1" how="${2:-}" cutoff="" name dir
   [ -n "${BOARD_STATE:-}" ] && [ -d "$BOARD_STATE" ] || return 0
@@ -167,6 +183,7 @@ board_prune() {
     done < <(cd "$BOARD_STATE" 2>/dev/null && timeout 5 find log status -maxdepth 1 -type f \
                \( -name '????-??-??.jsonl' -o -name 'asked-????-??-??' \) 2>/dev/null)
   fi
+  [ "${3:-}" = keep ] && return 0
   for dir in turn msg; do
     while IFS= read -r name; do
       board_prune_one "$name" "$how"

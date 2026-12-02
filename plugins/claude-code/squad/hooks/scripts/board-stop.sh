@@ -60,13 +60,16 @@ N_DUPLICATE='Your %label% message repeats one already shown today; send somethin
 N_SECOND='Your %label% message is the second DONE or STATUS shown today; keep to one a working day.'
 # --- end of what the model reads ----------------------------------------------
 
-# Exception cues in a hidden note: wording addressed to the Decider, or one of
-# the few forecast phrases that are never routine. Whole words, any case, so
-# "approved", "security review passed" and "slipped past" are not cues.
-CUES="need (you|your [a-z-]+)|need from you|your (decision|approval|sign-off|go-ahead|call|answer|input)"
-CUES+="|(can|could|would|will|should|must|do) you|you (must|need|should|may want)|let you know"
-CUES+="|(tell|ask|warn|for) the decider|the decider (must|needs|should|has to|will want)"
-CUES+="|at risk|will miss|off track|over budget|(data|security) (breach|leak|incident)"
+# Exception cues in a hidden note: wording addressed to the Decider, the word
+# decider itself (not after a hyphen, so a label such as action-for-decider is
+# routine), or one of the few forecast and exposure words that are never
+# routine. Whole words, any case, so "approved", "security review passed" and
+# "slipped past" are not cues. The leftmost match is the cue the reason names.
+CUES="need (you|your [a-z-]+)|need from you|need a decision|your (decision|approval|sign-off|go-ahead|call|answer|input)"
+CUES+="|(can|could|would|will|should|must|do) you|you (must|need|should|may want)|let you know|(should|shall) I"
+CUES+="|waiting (on|for) (you|the decider)"
+CUES+="|(tell|ask|warn|for) the decider|the decider (must|needs|should|has to|will want)|(?<!-)decider"
+CUES+="|at risk|will miss|off track|over budget|(data|security) (breach|leak|incident)|exposed|leaked|overrun"
 
 # Fixtures set the clock through SQUAD_BOARD_NOW (epoch); nothing sets it in a
 # real session. Unset, EPOCHSECONDS loses its special meaning, so board_now
@@ -105,7 +108,7 @@ else
 fi
 # The mark outlives the turn file, so a later stop of the same prompt with no
 # prompt hook in between never blocks again; the prompt hook removes it.
-[ -n "$pid" ] && [ -e "$BOARD_TURN_DIR/$pid.blocked" ] && blocked=1
+[ -n "$pid" ] && board_safe_id "$pid" && [ -e "$BOARD_TURN_DIR/$pid.blocked" ] && blocked=1
 no_block=0
 { [ "$active" = true ] || [ -z "$pid" ] || [ "$blocked" = 1 ]; } && no_block=1
 
@@ -179,12 +182,12 @@ result="$(jq -c "$BOARD_JQ"'
   # Notes only for messages shown since this turn last stopped, so none repeats.
   | (([$turn[] | .kind] | indices("turn") | last) // -1) as $seen
   | {unanswered: $unanswered, cue: $cue,
-     notes: [$turn[($seen + 1):][] | select(.kind == "message" and .visible == true) | notes($today)[]]}' \
+     notes: [$turn[($seen + 1):][] | select(.kind == "message" and .visible == true and .gate != "harness") | notes($today)[]]}' \
   --arg hidden "${hidden_final:-${last:0:8000}}" --arg cues "$CUES" \
   --arg n_first "$N_FIRST" --arg n_long "$N_LONG" --arg n_refs "$N_REFS" --arg n_verbs "$N_VERBS" \
   --arg n_ask "$N_ASK" --arg n_effort "$N_EFFORT" --arg n_duplicate "$N_DUPLICATE" --arg n_second "$N_SECOND" \
   --slurpfile turn <(turn_records | jq -R -c --arg pid "$pid" 'fromjson? | select(type == "object" and .pid == $pid)') \
-  --slurpfile today <(today_shown | jq -R -c 'fromjson? | select(type == "object" and .kind == "message" and .visible == true)') \
+  --slurpfile today <(today_shown | jq -R -c 'fromjson? | select(type == "object" and .kind == "message" and .visible == true and .gate != "harness")') \
   <<<"$input" 2>/dev/null)" || finish
 [ -n "$result" ] || finish
 IFS=$'\x1f' read -r unanswered cue < <(jq -r '[(.unanswered | tostring), .cue] | join("\u001f")' <<<"$result" 2>/dev/null) || finish
@@ -261,7 +264,8 @@ activity='(.kind == "prompt" or .kind == "message") and .pid != $pid'
 activity_lines='"kind": ?"(prompt|message)"'
 shown_status='.kind == "message" and .visible == true and .label == "STATUS"'
 shown_status_lines='"label": ?"STATUS"'
-shown_any='.kind == "message" and .visible == true'
+# A harness message shows but is not the PM's: it does not end a quiet spell.
+shown_any='.kind == "message" and .visible == true and .gate != "harness"'
 shown_any_lines='"visible": ?true'
 asked="" status_reason=""
 IFS=$'\n'

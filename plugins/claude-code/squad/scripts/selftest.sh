@@ -425,10 +425,14 @@ check_equal "hooks: the board chat PreCompact stays fail-open" "$got" "none"
 # change what the summary is told and whether a failure blocks.
 got="$(jq -r '[.hooks.PreCompact[] | [.hooks[].command | sub(".*/"; "")] | join("+")] | join(" ")' "$ROOT/hooks/hooks.json")"
 check_equal "hooks: PreCompact runs exactly pre-compact.sh and board-precompact.sh" "$got" "pre-compact.sh board-precompact.sh"
-for event in Stop SessionStart SessionEnd; do
+for event in Stop StopFailure SessionStart SessionEnd; do
   got="$(jq -r --arg e "$event" '[.hooks[$e][].hooks[].onFailure // "none"] | unique | join(",")' "$ROOT/hooks/hooks.json")"
   check_equal "hooks: $event stays fail-open" "$got" "none"
 done
+# A failed turn runs StopFailure, not Stop: the activity record and the board
+# chat failure record, each in its own entry, for every error kind.
+got="$(jq -r '[.hooks.StopFailure[] | (.matcher // "*") + ":" + ([.hooks[].command | sub(".*/"; "")] | join("+"))] | join(" ")' "$ROOT/hooks/hooks.json")"
+check_equal "hooks: StopFailure runs exactly activity.sh and board-failure.sh" "$got" "*:activity.sh *:board-failure.sh"
 
 # --- 7b. the conductor ------------------------------------------------------
 
