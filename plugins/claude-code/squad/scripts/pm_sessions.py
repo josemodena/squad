@@ -13,6 +13,8 @@ names runs, whatever its tab is called. See docs/reference/configuration.md.
     pm_sessions.py _hook                             (SessionStart; stdin is the hook input)
 """
 import argparse
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
@@ -152,8 +154,10 @@ def work_prompt(config, topic):
 
 def management_settings(directory):
     return {'crossSessionInbound': 'accept', 'agentPushNotifEnabled': True, 'permissions': {'allow': [
-        'Read(/%s/**)' % directory, 'Bash(bash %s/squad.sh board*)' % SCRIPTS,
-        'Bash(bash %s/squad.sh relay *)' % SCRIPTS, 'Bash(squad relay *)', 'Bash(squad board*)',
+        # The board is read in its one exact form: a prefix would also allow
+        # `board restore` and `board-chat on|off`, which change state.
+        'Read(/%s/**)' % directory, 'Bash(bash %s/squad.sh board)' % SCRIPTS,
+        'Bash(bash %s/squad.sh relay *)' % SCRIPTS, 'Bash(squad relay *)', 'Bash(squad board)',
         'Bash(squad alert *)', 'Bash(gh issue view *)', 'PushNotification', 'SendMessage', 'ListAgents',
         'ToolSearch']}}
 
@@ -284,6 +288,16 @@ def client_tabs(session, tabs, panes):
     return found
 
 
+def new_tab_id(session, tabs, name):
+    """The id of the tab just opened when new-tab printed none: the one new tab of that name."""
+    try:
+        latest, _ = layout(session)
+    except (ValueError, KeyError):
+        return None
+    fresh = [t for t, n in latest.items() if n == name and t not in tabs]
+    return fresh[0] if len(fresh) == 1 else None
+
+
 def close_tab(session, tabs, tab_id):
     meeting.zellij(session, 'close-tab-by-id', str(tab_id))
     tabs.pop(tab_id, None)
@@ -292,13 +306,21 @@ def close_tab(session, tabs, tab_id):
 # --- reconcile ----------------------------------------------------------------
 
 
-def decide(record, tab, tabs):
-    """(action, why, tabs --repair may close); None for the last means --repair cannot help."""
+def decide(record, tab, tabs, resurrected=False):
+    """(action, why, tabs to close); for ambiguous, None means --repair cannot help.
+
+    A tab is closed without --repair only when it is the role's own: its id is the
+    dead record's tab_id, or, right after a resurrection (restored tabs get new
+    ids), it is the one tab of the role's name. Any other tab of that name may be
+    someone else's conversation.
+    """
     named = sorted(t for t, n in tabs.items() if n == tab)
     if record == 'unreadable':
         return 'ambiguous', 'its record cannot be read', named
+    own = record.get('tab_id') if isinstance(record, dict) else None
     if live(record):
-        own = record.get('tab_id')
+        if own is None and named:
+            return 'ambiguous', 'its tab id was not recorded', []
         if own in named:
             extra = [t for t in named if t != own]
             return ('ambiguous', '%d tabs are named %s' % (len(named), tab), extra) if extra else ('keep', '', [])
@@ -306,28 +328,48 @@ def decide(record, tab, tabs):
                 % (record['pid'], tab), None)
     if len(named) > 1:
         return 'ambiguous', '%d tabs are named %s' % (len(named), tab), named
-    return ('replace' if named else 'open'), '', named
+    if not named:
+        return 'open', '', []
+    if record is not None and (own in named or resurrected):
+        return 'replace', '', named
+    return 'ambiguous', 'tab %s is not the one this role recorded, so it may be another conversation' % tab, named
 
 
-def exit_hint(tab):
-    return 'A Project Manager from an earlier version runs in tab %s. Type /exit in tab %s, then run squad start again.' % (tab, tab)
+def exit_hint(tab, proven=True):
+    hint = 'A Project Manager from an earlier version runs in tab %s. Type /exit in tab %s, then run squad start again.' % (tab, tab)
+    return hint if proven else hint + ' If it has already ended, run squad start --repair.'
 
 
-def adopt_alive(adopt):
+def pid_started(pid):
+    try:
+        return started(int(pid))
+    except (OSError, ValueError, TypeError, IndexError):
+        return None
+
+
+def adopt_state(adopt):
+    """running (its process is proved alive), unknown (only --repair may close it) or ended."""
     if adopt.get('source') == 'meeting':
         old = read(adopt['meeting_record'], {}) or {}
-        pid = old.get('pid')
-        return old.get('status') in ('launching', 'running') and bool(pid) and Path('/proc/%s' % pid).exists()
-    return wake.process_alive(adopt.get('harness_pid'), adopt.get('harness_started'))
+        pid, when = old.get('pid'), adopt.get('pid_started')
+        if old.get('status') not in ('launching', 'running') or not pid:
+            return 'ended'
+        now = pid_started(pid)
+        # The meeting record has no start time: the one seen at adoption guards a reused pid.
+        return 'ended' if now is None or (when is not None and now != when) else 'unknown'
+    if not adopt.get('harness_pid'):
+        return 'unknown'  # fail closed: nothing ties the tab to a process
+    return 'running' if wake.process_alive(adopt['harness_pid'], adopt.get('harness_started')) else 'ended'
 
 
-def legacy(config, session, directory, record, tabs, panes):
+def legacy(config, session, directory, record, tabs, panes, repair=False):
     """The adoption to resume, or None; raises the /exit refusal while an old PM may still run.
 
     An old PM is a 0.9.1 squad start meeting tab, or a session started by hand in
     conductor_tab: no role record, or a dead one while the tab's own activity
     record shows a live harness. Only /exit, typed by the Decider, is safe: from
-    outside nothing tells whether its turn is running.
+    outside nothing tells whether its turn is running. An adoption not tied to a
+    running process by pid and start time is closed only under --repair.
     """
     path = directory / 'adopt.json'
     try:
@@ -335,8 +377,9 @@ def legacy(config, session, directory, record, tabs, panes):
     except ValueError:
         adopt = None
     if isinstance(adopt, dict):
-        if adopt_alive(adopt):
-            raise ValueError(exit_hint(adopt['tab']))
+        state = adopt_state(adopt)
+        if state == 'running' or (state == 'unknown' and not repair):
+            raise ValueError(exit_hint(adopt['tab'], state == 'running'))
         tab_id = adopt.get('tab_id')
         if tab_id is None and adopt.get('zellij_session') == session:
             tab_id = next((t for t, n in tabs.items() if n == adopt['tab']), None)
@@ -362,8 +405,9 @@ def legacy(config, session, directory, record, tabs, panes):
             present = False
         if present:
             atomic(path, {'source': 'meeting', 'meeting_record': str(old_path), 'tab': old['tab'], 'tab_id': None,
-                          'zellij_session': old_session, 'session_id': old.get('session_id'), 'at': time.time()})
-            raise ValueError(exit_hint(old['tab']))
+                          'zellij_session': old_session, 'session_id': old.get('session_id'),
+                          'pid_started': pid_started(old.get('pid')), 'at': time.time()})
+            raise ValueError(exit_hint(old['tab'], False))
     tab = wake.conductor_tab(config)
     tab_id = next((t for t, n in sorted(tabs.items()) if n == tab), None)
     if tab_id is None:
@@ -376,7 +420,7 @@ def legacy(config, session, directory, record, tabs, panes):
     atomic(path, {'source': 'tab', 'tab': tab, 'tab_id': tab_id, 'zellij_session': session,
                   'session_id': found.get('session_id'), 'harness_pid': found.get('harness_pid'),
                   'harness_started': found.get('harness_started'), 'at': time.time()})
-    raise ValueError(exit_hint(tab))
+    raise ValueError(exit_hint(tab, bool(found.get('harness_pid'))))
 
 
 def release_hold(config):
@@ -453,8 +497,10 @@ def start(config, role='both', topic='delivery', background=False, repair=False,
         decisions = {}
         for name in roles:
             record = load(directory, name)
-            adopt = legacy(config, session, directory, record, tabs, panes) if name in ('work', 'single') else None
-            action, why, closable = decide(record, tab_for(config, name), tabs)
+            adopt = (legacy(config, session, directory, record, tabs, panes, repair)
+                     if name in ('work', 'single') else None)
+            tab = tab_for(config, name)
+            action, why, closable = decide(record, tab, tabs, brought == 'resurrected')
             if action == 'ambiguous':
                 if not repair or closable is None:
                     raise ValueError('The %s session is ambiguous: %s. %s' % (name, why, '' if closable is None else REPAIR))
@@ -463,15 +509,23 @@ def start(config, role='both', topic='delivery', background=False, repair=False,
                 if record == 'unreadable':
                     os.replace(directory / (name + '.json'), directory / ('%s.unreadable-%d.json' % (name, time.time())))
                     record = None
+                if live(record) and record.get('tab_id') is None:
+                    named = [t for t, n in tabs.items() if n == tab]
+                    if len(named) != 1:
+                        raise ValueError('The %s session runs (process %s) but its tab cannot be told apart; '
+                                         'end it first' % (name, record['pid']))
+                    record['tab_id'] = named[0]
+                    atomic(directory / (name + '.json'), record)
                 action = 'keep' if live(record) else 'open'
-            decisions[name] = (record, action, adopt)
+                closable = []
+            decisions[name] = (record, action, adopt, closable)
         for name in roles:
-            record, action, adopt = decisions[name]
+            record, action, adopt, closable = decisions[name]
             if action == 'keep':
                 result['roles'].append({'role': name, 'action': 'kept', 'tab': record['tab'], 'name': record['name']})
                 continue
             tab = tab_for(config, name)
-            for tab_id in [t for t, n in tabs.items() if n == tab]:
+            for tab_id in closable:
                 close_tab(session, tabs, tab_id)
             resume_id = (adopt or {}).get('session_id') or resumable(record)
             fresh = new_record(config, name, session, resume_id, topic)
@@ -485,9 +539,12 @@ def start(config, role='both', topic='delivery', background=False, repair=False,
                                     '--', sys.executable, str(SCRIPTS / 'pm_sessions.py'), '_run', name,
                                     fresh['launch_id'], '--dir', str(directory))
             last = (output.strip().splitlines() or [''])[-1].strip()
-            fresh['tab_id'] = int(last) if last.isdigit() else None
+            fresh['tab_id'] = int(last) if last.isdigit() else new_tab_id(session, tabs, tab)
+            if fresh['tab_id'] is None:
+                fresh['reason'] = 'zellij gave no tab id; if this role is refused later, run squad start --repair'
             atomic(path, fresh)
-            tabs[fresh['tab_id']] = tab
+            if fresh['tab_id'] is not None:
+                tabs[fresh['tab_id']] = tab
             if adopt:
                 (directory / 'adopt.json').unlink(missing_ok=True)
             opened = True
@@ -599,6 +656,24 @@ def role_line(record, directory):
                ('unacked ' + ', '.join(pending)) if pending else 'nothing unacked'))
 
 
+@contextmanager
+def bounded_lock(directory, wait):
+    """The pm directory lock, or False after `wait` seconds."""
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (directory / 'lock').open('a') as f:
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    yield False
+                    return
+                time.sleep(0.05)
+        yield True
+
+
 def hook(raw):
     role, launch = os.environ.get('SQUAD_PM_ROLE'), os.environ.get('SQUAD_PM_LAUNCH')
     if role not in ROLES or not launch:
@@ -608,7 +683,9 @@ def hook(raw):
     if not sid:
         return ''
     directory = pm_dir(settings(os.environ.get('SQUAD_SETTINGS') or None))
-    with locked(directory):
+    with bounded_lock(directory, float(os.environ.get('SQUAD_PM_HOOK_LOCK_WAIT') or 5)) as got:
+        if not got:
+            return ''  # fail open: a session never waits on the launcher
         record = load(directory, role)
         if not isinstance(record, dict) or record.get('launch_id') != launch or record.get('session_id') != sid:
             return ''

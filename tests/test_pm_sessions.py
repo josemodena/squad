@@ -77,7 +77,8 @@ elif cmd == 'new-tab':
     for c in s['clients']:
         c['pane'] = tid + 100
     save()
-    print(tid)
+    if not os.environ.get('FAKE_NEWTAB_SILENT'):
+        print(tid)
 elif cmd == 'close-tab-by-id':
     s['tabs'] = [t for t in s['tabs'] if str(t['id']) != rest[0]]
     save()
@@ -268,10 +269,29 @@ class Argv(Fixture):
         self.assertIs(data['agentPushNotifEnabled'], True)
         self.assertEqual(data['permissions']['allow'], [
             'Read(/' + str(self.directory()) + '/**)',
-            'Bash(bash ' + scripts + '/squad.sh board*)',
+            'Bash(bash ' + scripts + '/squad.sh board)',
             'Bash(bash ' + scripts + '/squad.sh relay *)',
-            'Bash(squad relay *)', 'Bash(squad board*)', 'Bash(squad alert *)', 'Bash(gh issue view *)',
+            'Bash(squad relay *)', 'Bash(squad board)', 'Bash(squad alert *)', 'Bash(gh issue view *)',
             'PushNotification', 'SendMessage', 'ListAgents', 'ToolSearch'])
+
+    def test_management_allow_list_has_no_board_writes(self):
+        self.start()
+        rules = json.loads((self.directory() / 'management-settings.json').read_text())['permissions']['allow']
+        scripts = str(PLUGIN.resolve() / 'scripts')
+
+        def allowed(command):
+            for rule in rules:
+                if not rule.startswith('Bash(') or not rule.endswith(')'):
+                    continue
+                body = rule[5:-1]
+                if command == body or (body.endswith('*') and command.startswith(body[:-1])):
+                    return True
+            return False
+        for prefix in ('squad', 'bash ' + scripts + '/squad.sh'):
+            self.assertTrue(allowed(prefix + ' board'))
+            for write in (' board restore backup.json --apply', ' board-chat on', ' board-chat off',
+                          ' board snapshot', ' board; rm -rf x'):
+                self.assertFalse(allowed(prefix + write), prefix + write)
 
     def test_management_permission_mode_separate_from_work(self):
         self.start(dry_run=True)
@@ -425,6 +445,48 @@ class Reconcile(Fixture):
         self.assertLess(attach, panes)
         self.assertEqual([t['name'] for t in self.tabs()], ['Tab #1', 'lead', 'board'])
 
+    def test_dead_record_never_closes_a_tab_that_is_not_its_own(self):
+        # One mode: a dead single record for tab 1; tab 7 of the same name is someone else's.
+        self.write_settings()
+        self.put_record('single', tab_id=1, session_id='22222222-2222-4222-8222-222222222222')
+        self.add_tab('lead', 7)
+        with self.assertRaisesRegex(ValueError, 'squad start --repair'):
+            self.start(background=True)
+        self.assertEqual(self.actions('close-tab-by-id'), [])
+        self.assertEqual(self.actions('new-tab'), [])
+        result = self.start(background=True, repair=True)
+        self.assertEqual([c[-1] for c in self.actions('close-tab-by-id')], ['7'])
+        self.assertEqual(result['roles'][0]['role'], 'single')
+
+    def test_resurrected_session_matches_the_dead_record_by_name(self):
+        # Restored tabs get new ids, so after a resurrection the name is the only link.
+        self.write_settings()
+        state = self.zstate()
+        state['sessions']['claude'] = {'exited': True, 'clients': [], 'tabs': [{'id': 7, 'name': 'lead', 'pane': 107}]}
+        self.zstate(state)
+        self.put_record('single', tab_id=1, session_id='22222222-2222-4222-8222-222222222222')
+        result = self.start(background=True)
+        self.assertEqual([c[-1] for c in self.actions('close-tab-by-id')], ['7'])
+        self.assertEqual(result['roles'][0]['action'], 'replaced')
+
+    def test_new_tab_without_id_found_by_listing(self):
+        os.environ['FAKE_NEWTAB_SILENT'] = '1'
+        self.start(background=True)
+        tabs = {t['name']: t['id'] for t in self.tabs()}
+        self.assertEqual(self.record('work')['tab_id'], tabs['lead'])
+        self.assertEqual(self.record('management')['tab_id'], tabs['board'])
+
+    def test_live_record_without_tab_id_repaired(self):
+        self.add_tab('board', 2)
+        self.put_record('management', tab_id=None, **self.live())
+        with self.assertRaisesRegex(ValueError, 'squad start --repair'):
+            self.start(role='management')
+        result = self.start(role='management', repair=True)
+        self.assertEqual(result['roles'][0]['action'], 'kept')
+        self.assertEqual(self.record('management')['tab_id'], 2)
+        self.assertEqual(self.actions('close-tab-by-id'), [])
+        self.assertEqual(self.actions('new-tab'), [])
+
     def test_ambiguous_record_refused_with_repair_hint(self):
         self.directory().mkdir(parents=True)
         (self.directory() / 'work.json').write_text('{not json')
@@ -460,7 +522,7 @@ class Presentation(Fixture):
         self.assertNotIn('attach', result)
         self.assertEqual(self.actions('go-to-tab-name'), [])
         os.environ.update(ZELLIJ='0', ZELLIJ_SESSION_NAME='claude')
-        self.put_record('management', tab_id=None)
+        self.put_record('management', tab_id=self.record('management')['tab_id'])
         result = self.start(background=True, role='management')
         self.assertNotIn('attach', result)
         self.assertEqual(self.actions('go-to-tab-name'), [])
@@ -558,6 +620,43 @@ class Legacy(Fixture):
         with self.assertRaisesRegex(ValueError, 'Type /exit in tab lead'):
             self.start()
         self.assertEqual(self.actions('close-tab-by-id'), [])
+
+    def test_hand_started_pm_without_harness_pid_needs_repair(self):
+        # One mode; a PM in conductor_tab with no activity record of a live harness.
+        self.write_settings()
+        self.add_tab('lead', 7)
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, 'Type /exit in tab lead.*squad start --repair'):
+                self.start(background=True)
+        self.assertEqual(self.actions('close-tab-by-id'), [])
+        self.assertEqual(self.actions('new-tab'), [])
+        self.start(background=True, repair=True)
+        self.assertEqual([c[-1] for c in self.actions('close-tab-by-id')], ['7'])
+        self.assertFalse((self.directory() / 'adopt.json').exists())
+
+    def test_meeting_adoption_checks_the_start_time(self):
+        self.add_tab('squad-pm-old', 3)
+        self.meeting_record()
+        with self.assertRaises(ValueError):
+            self.start()
+        adopt = pm.read(self.directory() / 'adopt.json')
+        self.assertEqual(adopt['pid_started'], own_start())
+        # The pid now names another process: the old PM has ended.
+        adopt['pid_started'] = '1'
+        pm.atomic(self.directory() / 'adopt.json', adopt)
+        self.start()
+        self.assertIn(['--session', 'claude', 'action', 'close-tab-by-id', '3'], self.calls())
+
+    def test_repair_clears_a_stuck_meeting_adoption(self):
+        self.add_tab('squad-pm-old', 3)
+        self.meeting_record()
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, 'squad start --repair'):
+                self.start()
+        self.start(repair=True)
+        self.assertIn(['--session', 'claude', 'action', 'close-tab-by-id', '3'], self.calls())
+        self.assertEqual(self.record('work')['session_id'], '33333333-3333-4333-8333-333333333333')
+        self.assertFalse((self.directory() / 'adopt.json').exists())
 
     def test_adopted_session_resumed_as_work(self):
         self.add_tab('squad-pm-old', 3)
@@ -676,6 +775,26 @@ class Hook(Fixture):
         record = self.record('management')
         self.assertIsNotNone(record['hook_seen_at'])
         self.assertEqual(record['messaging_socket'], '/run/inbox.sock')
+
+
+    def test_hook_fails_open_when_the_lock_is_held(self):
+        import fcntl
+        self.start()
+        record = self.record('management')
+        with (self.directory() / 'lock').open('a') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            env = {k: v for k, v in os.environ.items()}
+            env.update(SQUAD_PM_ROLE='management', SQUAD_PM_LAUNCH=record['launch_id'],
+                       SQUAD_SETTINGS=str(self.settings_file), PYTHONDONTWRITEBYTECODE='1',
+                       SQUAD_PM_HOOK_LOCK_WAIT='0.3')
+            begun = time.monotonic()
+            out = subprocess.run([sys.executable, str(PLUGIN / 'scripts/pm_sessions.py'), '_hook'],
+                                 input=json.dumps({'session_id': record['session_id']}), text=True,
+                                 capture_output=True, env=env, timeout=20)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout, '')
+        self.assertLess(time.monotonic() - begun, 10)
+        self.assertIsNone(self.record('management')['hook_seen_at'])
 
 
 class SessionHooks(Fixture):

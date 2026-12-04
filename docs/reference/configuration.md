@@ -32,7 +32,7 @@ It never needs secrets in this file.
 | `board_status_time` | Claude Code, board chat: local time after which the end-of-day STATUS is asked on working days with activity; default `17:30`; `off` disables it |
 | `board_quiet_days` | Claude Code, board chat: working days with activity and nothing shown before a one-line on-track STATUS is asked; default `2` |
 | `board_log_days` | Claude Code, board chat: days of work log kept; older day files are removed at session start and by `housekeeping.sh`; default `30`; a value that is not a whole number from 1 removes nothing |
-| `pm_sessions` | Claude Code: `one` (default) opens the Project Manager alone in `conductor_tab`, through the same launcher as `two`; `two` opens a work session in `conductor_tab` and a management session, the one the Decider talks to, in `management_tab`. Each role keeps a record in `<runtime>/pm/`; see [the launcher](#the-project-manager-launcher). Ignored for Codex |
+| `pm_sessions` | Claude Code: `one` (default) opens the Project Manager alone in `conductor_tab`, through the same launcher as `two`; `two` opens a work session in `conductor_tab` and a management session, the one the Decider talks to, in `management_tab`. `two` is not usable yet: its sessions are told to use `squad relay` and `squad alert`, which arrive in the next part. Each role keeps a record in `<runtime>/pm/`; see [the launcher](#the-project-manager-launcher). Ignored for Codex |
 | `management_tab` | Claude Code, `pm_sessions: two`: the management session's tab; default `board` |
 | `management_name`, `work_name` | Claude Code: the names the two sessions answer to; defaults `<folder>-<hash4>-board` and `<folder>-<hash4>-work`, where the folder name is cut to 30 characters of `[A-Za-z0-9_-]` and `hash4` is the first four hex characters of the SHA-256 of the project's absolute path |
 | `management_permission_mode` | Claude Code: the management session's `--permission-mode`; default `default`. Its own settings file allows exactly what an unattended turn needs |
@@ -153,15 +153,23 @@ live while the process the record names runs (`pid` and its `/proc` start time),
 never because a tab has its name; its tab is looked up by `tab_id`.
 
 - A live role in its tab is left alone and focused.
-- A dead role whose tab is still there (after a crash or a reboot) gets that tab
-  closed by id and reopened with `--resume`; a dead role with no tab is reopened.
-- An unreadable record, two tabs of a role's name, or a live role whose tab is gone
-  is refused; `squad start --repair` closes the extra tabs by id, but refuses again
-  while a live process elsewhere holds the role.
+- A dead role whose own tab is still there (after a crash) gets that tab closed by
+  id and reopened with `--resume`; a dead role with no tab is reopened. Its own tab
+  is the one whose id the record holds. Only when `squad start` has just brought the
+  zellij session back (restored tabs get new ids) is a tab of the role's name taken
+  as its own.
+- An unreadable record, two tabs of a role's name, a tab of the role's name that is
+  not the record's own, a live role whose tab id was not recorded, or a live role
+  whose tab is gone is refused; `squad start --repair` closes those tabs by id (or
+  records the one tab of a live role), but refuses again while a live process
+  elsewhere holds the role. If zellij prints no id for a new tab, the launcher looks
+  it up by listing the tabs.
 - A Project Manager from 0.9.1 (a `squad start` meeting tab, or one started by hand
-  in `conductor_tab`) is refused once with "Type /exit in tab T, then run squad
-  start again"; the next run closes the leftover tab and resumes that conversation
-  as the work (or single) role.
+  in `conductor_tab`) is refused with "Type /exit in tab T, then run squad start
+  again". Once its process has ended (pid and start time), the next run closes the
+  leftover tab and resumes that conversation as the work (or single) role. When no
+  process can be tied to it (a 0.9.1 meeting, or a tab whose hooks recorded no
+  harness process), the refusal adds that only `squad start --repair` closes it.
 - With `pm_sessions: two` the work tab opens first and the management tab last, so
   you land on management. In a folder Claude Code does not trust yet, the work tab
   waits up to 30 minutes for the management session to start (you answer the trust

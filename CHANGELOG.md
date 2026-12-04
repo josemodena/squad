@@ -15,6 +15,19 @@ Claude Code, the Project Manager launcher (first part of two conversations):
   and the conductor changes it needs follow.
 - New flags `--background` (never focus or attach) and `--repair` (close extra
   tabs of a role by id). A 0.9.1 Project Manager is adopted after one `/exit`.
+- A tab is closed without `--repair` only when it is proved to be the role's own
+  and its conversation proved ended. Another tab of the role's name, or an old
+  Project Manager tied to no running process, needs `--repair`.
+- A 0.9.1 Project Manager started by `squad start` is now refused with the `/exit`
+  hint instead of being focused. Until the Decider types `/exit` there, each
+  conductor tick logs a failed start with that hint.
+- `squad start` from a plain terminal now opens the Project Manager in the zellij
+  session (`conductor_session`, default `claude`, created if needed) and attaches
+  you, where 0.9.1 refused with "Run inside Zellij".
+- `pm_sessions: two` is not usable yet: the relay and alert commands its sessions
+  use arrive in the next part.
+- The management session may read the board only as `squad board`; it is not
+  allowed `board restore` or `board-chat on|off`.
 
 ## 0.9.1 — 2026-12-04
 
