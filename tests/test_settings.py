@@ -111,6 +111,26 @@ class OldSettings(Project):
         self.assertTrue(any('board_status_time' in line and 'status_time' in line.replace('board_status_time', '')
                             for line in notes), out.stdout)
         self.assertFalse(any(line.startswith('FAIL') and 'board' in line for line in out.stdout.splitlines()))
+        # With one session the key does nothing: the note must not say to rename it.
+        one = [line for line in notes if line.startswith('NOTE board_status_time')]
+        self.assertEqual(len(one), 1, out.stdout)
+        self.assertIn('only with pm_sessions: two', one[0])
+        self.assertNotIn('rename it', one[0])
+        self.write_settings(pm_sessions='two', board_status_time='09:00')
+        out = subprocess.run([sys.executable, str(PLUGIN / 'scripts/pm_cli.py'), 'doctor'], env=self.env(),
+                             cwd=str(self.project), text=True, capture_output=True, timeout=60)
+        two = [line for line in out.stdout.splitlines() if line.startswith('NOTE board_status_time')]
+        self.assertEqual(len(two), 1, out.stdout)
+        self.assertIn('rename it', two[0])
+
+    def test_file_keys_reads_crlf_and_dots_closed_front_matter(self):
+        for text in ('---\r\nboard_chat: on\r\nstatus_time: "09:00"\r\n---\r\nbody\r\n',
+                     '---\nboard_chat: on\nstatus_time: "09:00"\n...\nbody: no\n',
+                     '---\r\nboard_chat: on\r\nstatus_time: "09:00"\r\n...\r\nbody: no\r\n'):
+            path = self.project / 'crlf.md'
+            path.write_bytes(text.encode())
+            keys = pm_sessions.file_keys({'settings_file': str(path)})
+            self.assertEqual(keys, {'board_chat', 'status_time'}, repr(text))
 
     def test_doctor_says_nothing_of_board_chat_without_the_keys(self):
         self.write_settings(pm_sessions='one')

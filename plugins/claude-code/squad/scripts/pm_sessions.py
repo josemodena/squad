@@ -83,8 +83,8 @@ def in_file(config, key):
         lines = Path(config.get('settings_file') or '').read_text().splitlines()
     except OSError:
         return None
-    for line in lines[1:] if lines and lines[0] == '---' else []:
-        if line == '---':
+    for line in lines[1:] if lines and lines[0].rstrip() == '---' else []:
+        if line.rstrip() in ('---', '...'):
             break
         name, sep, value = line.partition(':')
         if sep and name == key:
@@ -822,8 +822,8 @@ def file_keys(config):
     except (OSError, UnicodeDecodeError):
         return set()
     keys = set()
-    for line in lines[1:] if lines and lines[0] == '---' else []:
-        if line == '---':
+    for line in lines[1:] if lines and lines[0].rstrip() == '---' else []:
+        if line.rstrip() in ('---', '...'):
             break
         name, sep, _ = line.partition(':')
         if sep and name and not name[0].isspace():
@@ -845,8 +845,13 @@ def retired_notice(config):
 def renamed_notes(config):
     """A line per renamed key this project still sets: read for this release only."""
     present = file_keys(config)
-    return ['%s is read as %s for this release; rename it' % (old, new)
-            for old, new in RENAMED.items() if old in present and new not in present] + [
+    try:
+        two = mode(config) == 'two'
+    except ValueError:
+        two = False
+    first = ('%s is read as %s for this release; rename it' if two else
+             '%s is read as %s for this release, and only with pm_sessions: two; with one session it does nothing')
+    return [first % (old, new) for old, new in RENAMED.items() if old in present and new not in present] + [
             '%s is ignored because %s is set; delete it' % (old, new)
             for old, new in RENAMED.items() if old in present and new in present]
 

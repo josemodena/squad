@@ -4,6 +4,10 @@ Board chat held the rule in its own file and enforced it with hooks. The
 hooks are gone; the rule's labels, questions and forms live in the
 management role file, which the launcher passes as part of that session's
 system prompt, and the skills that need the rule cite that file.
+
+The old rule file had a 2,500-character cap. This file is the whole management
+role, longer than the rule alone, so it has no size cap; the labelled messages
+themselves keep their word limits (see the limits test).
 """
 from pathlib import Path
 import re
@@ -39,7 +43,7 @@ class TheRule(unittest.TestCase):
 
     def test_the_role_file_points_at_no_private_place(self):
         # It becomes a system prompt: nothing in it may point at a private place.
-        self.assertNotRegex(self.text, r'/home/|https?://')
+        self.assertNotRegex(self.text, r'/home/|https?://|#\d+')
 
     def test_there_is_one_rule_text(self):
         self.assertFalse((PLUGIN / 'docs/board-chat.md').exists())
@@ -47,6 +51,20 @@ class TheRule(unittest.TestCase):
             text = (PLUGIN / 'skills' / skill / 'SKILL.md').read_text()
             self.assertIn('docs/roles/pm-management.md', text, skill)
             self.assertNotIn('board-chat', text, skill)
+
+    def test_check_repo_catches_bare_board_chat_commands_and_the_display_hook(self):
+        import subprocess
+        import sys
+        probe = ROOT / 'docs/zz-probe.md'
+        try:
+            for text in ('Run board-chat on to hide.', 'board-chat status', 'The MessageDisplay hook.'):
+                probe.write_text(text + '\n')
+                out = subprocess.run([sys.executable, str(ROOT / 'tools/check-repo.py')], cwd=str(ROOT),
+                                     text=True, capture_output=True)
+                self.assertNotEqual(out.returncode, 0, text)
+                self.assertIn('zz-probe.md: names', out.stdout + out.stderr, text)
+        finally:
+            probe.unlink()
 
 
 if __name__ == '__main__':

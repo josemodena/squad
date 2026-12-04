@@ -61,11 +61,11 @@ patterns = {
 # history is kept (the changelog, release notes) or where an old project is
 # told they are gone (the migration notice, its doctor note and their tests).
 RETIRED = re.compile(r'board-(?:chat|display|prompt|stop|failure|precompact|session)\.sh|lib/board\.sh|'
-                     r'docs/board-chat\.md|guides/board-chat\.md|squad board-chat|squad log\b|'
+                     r'docs/board-chat\.md|guides/board-chat\.md|squad board-chat|\bboard-chat (?:on|off|status)\b|MessageDisplay|squad log\b|'
                      r'board_chat|board_log_days|SQUAD_BOARD_(?:STATE|CHAT|LOG_DAYS|STATUS_TIME|QUIET_DAYS)|test_board_(?:chat|finish|harness|hide_and_log|session|stop)')
 RETIRED_ALLOWED = {'CHANGELOG.md', 'tools/check-repo.py', 'docs/guides/migration.md', 'bin/squad',
                    'plugins/claude-code/squad/scripts/pm_sessions.py', 'plugins/claude-code/squad/hooks/scripts/session-start.sh',
-                   'tests/test_settings.py', 'tests/test_pm_role.py',
+                   'plugins/claude-code/squad/scripts/selftest.sh', 'tests/test_settings.py', 'tests/test_pm_role.py',
                    'plugins/claude-code/squad/skills/init/SKILL.md'}
 for path in files:
     check(not path.is_symlink(), str(path.relative_to(ROOT))+': packaged symlink requires review')

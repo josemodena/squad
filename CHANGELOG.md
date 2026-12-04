@@ -94,6 +94,9 @@ Claude Code, board chat retired:
   them, and `squad doctor` prints the same as a NOTE. Doctor also notes
   `board_status_time` and `board_quiet_days`, read as `status_time` and
   `quiet_days` for this release.
+- With `pm_sessions: one` there are no labels and no end-of-day or quiet-days
+  STATUS ask any more; `pm_sessions: two` brings both back. Doctor says the
+  status keys apply only with `pm_sessions: two`.
 - The unsaved-work warning at the end of a turn is always shown again.
 - Housekeeping removes the old `<scratch_root>/board-chat/` folder 30 days after
   its last write.

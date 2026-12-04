@@ -383,7 +383,8 @@ noise, set `pm_sessions: two`: you talk to a management session that writes
 only labelled messages (DECISION, WARNING, DONE, STATUS or ANSWER), while the
 work runs in another tab. For example, "Review passed on the export piece;
 merging next" stays in the work tab, while "DONE: Customers can now download
-their invoices as PDF" reaches you.
+their invoices as PDF" reaches you. With one session there are no labels and no
+end-of-day or quiet-days STATUS ask any more; `pm_sessions: two` brings both back.
 
 A project whose settings still turn board chat on starts as before; the
 session start and `squad doctor` say once which keys are ignored. Delete
