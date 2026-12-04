@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.1 — 2026-12-04
+
 Board chat:
 
 - A Project Manager started by hand (`claude` or `claude --resume` typed in the
