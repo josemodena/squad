@@ -27,8 +27,6 @@ Start here:
   meeting status pm              Inspect the Claude main PM record
   relay add|sent|seen|ack|list   Claude Code: the relay between the two PM sessions
   alert --file FILE              Claude Code: post an alert on the sprint issue
-  board-chat on|off|status       Claude Code: show the PM's labelled messages only
-  log [--since 2h] [--shown] [--day YYYY-MM-DD]  Claude Code: print the PM's work log
   status                         Show unfinished work and effective policy (Claude Code: PM sessions too)
   ready                          Explain eligibility and owned blockers
   next [--fresh]                 Ordered continuation actions
@@ -90,24 +88,6 @@ def select_harness(explicit):
          ('; both have project settings' if candidates else '; no project settings found'))
 
 
-def board_chat_on(settings):
-    """board_chat in the settings' front matter, as the Claude Code scripts read it."""
-    try:
-        lines = settings.read_text().splitlines()
-    except (OSError, UnicodeDecodeError):
-        return False
-    value = ''
-    started = False
-    for line in lines:
-        if not started:
-            started = line.strip() == '---'
-        elif line.strip() in ('---', '...'):
-            break
-        elif match := re.match(r'board_chat[ \t]*:[ \t]*(\S*)', line):
-            value = match[1].strip('"\'').lower()
-    return value in ('on', 'true', 'yes', '1')
-
-
 def doctor(harness, args):
     if set(args) - {'--offline', '--recovery'}:
         fail('doctor accepts --offline and --recovery')
@@ -146,11 +126,6 @@ def doctor(harness, args):
     paths = [Path(settings)] if settings else [p / HARNESS_DIR[harness] / 'squad.local.md' for p in (Path.cwd(), *Path.cwd().parents)]
     found = next((p for p in paths if p.is_file()), None)
     print(('OK   ' if found else 'NEXT ') + 'project settings' + ('' if found else ': invoke the Squad init skill in your harness'))
-    if harness == 'claude-code' and found and board_chat_on(found):
-        missing = [c for c in ('jq', 'flock') if shutil.which(c) is None]
-        result(not missing, 'board chat: jq and flock' if not missing else
-               'board chat is on, but ' + ' and '.join(missing) + (' are' if len(missing) > 1 else ' is') + ' missing: every message shows and the work log '
-               'is not kept until it is installed (flock comes with util-linux)')
     if harness == 'claude-code' and found:
         # The Project Manager's sessions: version floor, zellij, the two roles.
         env = dict(os.environ, SQUAD_SETTINGS=str(found.resolve()))
@@ -204,8 +179,7 @@ def main():
     if command == 'board' and rest and rest[0] in ('snapshot','restore','options'):
         os.execvp('bash',['bash',str(scripts/'board-backup.sh'),*rest])
     targets = {'start': 'start.sh', 'init': 'init.sh', 'git': 'gitw.sh', 'handover': 'handover.sh',
-               'runtime': 'runtime.sh', 'meeting': 'meeting.sh', 'blocker': 'blocker.sh', 'session': 'conductor-session.sh',
-               'board-chat': 'board-chat.sh'}
+               'runtime': 'runtime.sh', 'meeting': 'meeting.sh', 'blocker': 'blocker.sh', 'session': 'conductor-session.sh'}
     if command == 'stop':
         if harness != 'claude-code':
             fail('squad stop is available only for Claude Code')
@@ -219,8 +193,9 @@ def main():
         fail('managed session commands are available only for Codex')
     if command in ('relay', 'alert') and harness != 'claude-code':
         fail(command + ' is available only for Claude Code')
-    if command in ('board-chat', 'log') and harness != 'claude-code':
-        fail('board chat is available only for Claude Code')
+    if command in ('board-chat', 'log'):
+        fail(command + ' was retired with board chat: every Project Manager message shows now; '
+             'set pm_sessions: two for a management session that reports in labelled messages')
     if command == 'conductor':
         if not rest or rest[0] not in ('install', 'uninstall'):
             fail('use conductor install or conductor uninstall')
@@ -228,8 +203,6 @@ def main():
         if action == 'uninstall':
             rest.append('--uninstall')
         target = 'install-conductor.sh'
-    elif command == 'log':
-        target, rest = 'board-chat.sh', ['log', *rest]
     elif command == 'quota':
         target = 'codex-quota' if harness == 'codex' else 'claude-quota'
     elif command in targets:

@@ -15,7 +15,7 @@ model. Check the environment before declaring the launcher unavailable.
 Checkpoint the conversation and record agreed outcomes; proposals are not approval.
 Do not mark the main session completed just because a planning discussion ends.
 
-Act as the Project Manager using the configured model. With board chat on, replies to the Decider here are ANSWER messages under the [board chat rule](../../docs/board-chat.md). Report idle time, completion-to-dispatch delays, recovery outcomes and reviewed output per allowance from the board, the issues and the pull requests (`squad.sh metrics` reports these only with `job_runtime: on`). Separate deliberate pauses and unavailable capacity from eligible idle work.
+Act as the Project Manager using the configured model. In the management session (`pm_sessions: two`), replies to the Decider here are ANSWER messages under the rule in the [management role](../../docs/roles/pm-management.md). Report idle time, completion-to-dispatch delays, recovery outcomes and reviewed output per allowance from the board, the issues and the pull requests (`squad.sh metrics` reports these only with `job_runtime: on`). Separate deliberate pauses and unavailable capacity from eligible idle work.
 
 Held on the last day of the sprint, before the clock turns over. A conversation
 with the Decider, not a form. Its written result is one issue, and every action

@@ -46,7 +46,7 @@ Claude Code, the Project Manager launcher (first part of two conversations):
 - `pm_sessions: two` still waits for the conductor changes before it becomes the
   default.
 - The management session may read the board only as `squad board`; it is not
-  allowed `board restore` or `board-chat on|off`.
+  allowed `board restore` or `board snapshot`.
 
 Claude Code, the conductor and the CLI for the two conversations:
 
@@ -80,6 +80,25 @@ Claude Code, the conductor and the CLI for the two conversations:
   keeps it open; only a hung agent or a silent background shell holds the wake,
   and before it held it for two hours. A wake that lands while a long shell still
   runs costs one short turn.
+
+Claude Code, board chat retired:
+
+- The hooks that hid unlabelled Project Manager text are gone, with
+  `squad board-chat`, `squad log`, the work log and the `board_chat` and
+  `board_log_days` settings. Every Project Manager message now shows. For
+  labelled reports, `pm_sessions: two` gives you a management session whose
+  rule, in its role file, is the one rule text; the plan, retro and
+  project-manager skills cite it.
+- A project that still sets `board_chat` or `board_log_days` starts as before.
+  The session start prints one line naming the ignored keys and what replaces
+  them, and `squad doctor` prints the same as a NOTE. Doctor also notes
+  `board_status_time` and `board_quiet_days`, read as `status_time` and
+  `quiet_days` for this release.
+- The unsaved-work warning at the end of a turn is always shown again.
+- Housekeeping removes the old `<scratch_root>/board-chat/` folder 30 days after
+  its last write.
+- `/squad:init` writes `pm_sessions: one` and leaves the board chat keys out.
+- See [migration](docs/guides/migration.md#board-chat-retired).
 
 ## 0.9.1 — 2026-12-04
 

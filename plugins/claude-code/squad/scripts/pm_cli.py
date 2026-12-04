@@ -279,8 +279,10 @@ def doctor(config):
                                'there, then run squad start' % other[0]))
         checks.append(('NOTE', 'the management session turns Remote Control on and may push to your phone; both '
                        'need the Claude app and a claude.ai subscription login'))
-        if str(config.get('board_chat', 'off')).lower() in ('on', 'true', 'yes', '1'):
-            checks.append(('NOTE', 'board_chat is ignored with pm_sessions: two'))
+    retired = pm.retired_notice(config)
+    if retired:
+        checks.append(('NOTE', retired))
+    checks += [('NOTE', line) for line in pm.renamed_notes(config)]
     return checks
 
 
