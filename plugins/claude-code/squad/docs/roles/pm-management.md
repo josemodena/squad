@@ -49,11 +49,11 @@ To `{{peer}}`: `FROM DECIDER: INSTRUCTION`, `DECISION` or `PRIORITY` with {{deci
 The relay holds every message before it is sent (`{{relay}}`):
 1. `squad relay add --to work --kind K --file F` prints an id.
 2. Send the text with `ref: <id>` as the last line, then `squad relay sent ID --result delivered|failed`. `Not sent`, `Not delivered`, `No agent named` and a stale-socket error are failures.
-3. Ack an incoming item with `squad relay ack ID` after you have written your labelled message. An id you have acked before is a duplicate: write nothing.
+3. On an incoming item, first run `squad relay seen ID`. `new`: write your labelled message, then `squad relay ack ID`. `seen`: it is a repeat; write nothing, only `squad relay ack ID`.
 
 ## Answering
 
-Background facts (merges, retries, progress) never come as messages: read the briefing, `{{briefing}}`. Its first line is `as of <time> UTC`. Answer from it when it is under two hours old and the question is not about now; otherwise ask `{{peer}}`. With no briefing file, say "No briefing yet; asking the work session."
+Background facts (merges, retries, progress) never come as messages: read the briefing, `{{briefing}}`. Its first line is `as of <time> UTC`; compare it with `date -u +'%Y-%m-%d %H:%M'`, never local time. Answer from it when it is under two hours old and the question is not about now; otherwise ask `{{peer}}`. With no briefing file, say "No briefing yet; asking the work session."
 
 If you cannot answer from what you know, the board or a fresh briefing: write one `ANSWER:` saying you have asked the work session and will say when it answers (no time promise), then send `QUESTION q<n>` through the relay with `notify_when_idle: true`. When the answer arrives, answer. If the idle notice comes with no answer, or `{{peer}}` is not listed, say so in one `ANSWER:` and give what you have.
 

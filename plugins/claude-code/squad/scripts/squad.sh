@@ -39,6 +39,8 @@ Usage:
   squad.sh board [--sprint "<name>"]
   squad.sh sprint-issue
   squad.sh quota-note <sprint-issue-number>
+  squad.sh alert --file <path> [--issue <number>]
+  squad.sh relay add|sent|seen|ack|list ...
   squad.sh hold "<reason>" [--until <time>]
   squad.sh release
   squad.sh settings
@@ -603,6 +605,33 @@ cmd_sprint_issue() {
   squad_current_sprint_issue
 }
 
+# The phone alert's fallback for the management session: the alert text, as a
+# comment on the running sprint issue (or the one named).
+cmd_alert() {
+  local file="" number=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --file)  file="${2:-}"; shift 2 ;;
+      --issue) number="${2:-}"; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  [ -n "$file" ] && [ -r "$file" ] || usage
+  # A comment on a public repository is public: refuse unless the project says so.
+  if [ "${SQUAD_ALERT_PUBLIC_REPOSITORY:-}" != "allow" ]; then
+    local visibility
+    visibility="$(gh repo view "$SQUAD_REPOSITORY" --json visibility -q .visibility 2>/dev/null || true)"
+    case "$visibility" in
+      PRIVATE|INTERNAL) ;;
+      PUBLIC) squad_die "not posted: $SQUAD_REPOSITORY is public, so anyone could read the alert. Set alert_public_repository: allow in the settings to post there anyway." ;;
+      *) squad_die "not posted: cannot tell whether $SQUAD_REPOSITORY is public. Check gh auth status, or set alert_public_repository: allow to post without the check." ;;
+    esac
+  fi
+  [ -n "$number" ] || number="$(squad_current_sprint_issue)"
+  require_issue_number "$number"
+  gh issue comment "$number" --repo "$SQUAD_REPOSITORY" --body-file "$file"
+}
+
 cmd_quota_note() {
   local number="${1:-}"
   [ -n "$number" ] || usage
@@ -636,6 +665,11 @@ case "${1:-}" in
     squad_load_settings
     cmd="$1"; shift
     exec python3 "$SCRIPT_DIR/wake.py" "$cmd" "$@" ;;
+  # The relay between the two Project Manager sessions is local files too.
+  relay)
+    set -a; squad_load_settings; set +a
+    shift
+    exec python3 "$SCRIPT_DIR/relay.py" "$@" ;;
 esac
 
 squad_require_gh
@@ -653,6 +687,7 @@ case "${1:-}" in
   needed-by)  shift; cmd_needed_by "$@" ;;
   board)      shift; cmd_board "$@" ;;
   sprint-issue) shift; cmd_sprint_issue "$@" ;;
+  alert)      shift; cmd_alert "$@" ;;
   quota-note) shift; cmd_quota_note "$@" ;;
   settings)   shift; cmd_settings "$@" ;;
   *) usage ;;

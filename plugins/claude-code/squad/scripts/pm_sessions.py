@@ -11,8 +11,10 @@ names runs, whatever its tab is called. See docs/reference/configuration.md.
     pm_sessions.py status --json
     pm_sessions.py _run ROLE LAUNCH_ID [--dir DIR]   (the tab's command; execs claude)
     pm_sessions.py _hook                             (SessionStart; stdin is the hook input)
+    pm_sessions.py _prompt | _stop | _end            (UserPromptSubmit, Stop, SessionEnd)
 """
 import argparse
+import calendar
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -21,11 +23,13 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import time
 import uuid
 
 import meeting
+import relay
 from meeting import call, locked, model_config
 from squad_runtime import atomic, read, root, settings
 import wake
@@ -629,20 +633,28 @@ def run(role, launch_id, directory):
 # --- the SessionStart hook -------------------------------------------------------
 
 
-def unacked(directory, role):
-    items = {}
-    try:
-        lines = (directory / 'relay.jsonl').read_text().splitlines()
-    except OSError:
-        return []
-    for line in lines:
-        try:
-            item = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(item, dict) and item.get('id'):
-            items.setdefault(item['id'], {}).update(item)
-    return sorted(i for i, item in items.items() if item.get('to') == role and not item.get('acked_at'))
+HAND = ('Started by hand: messages from the other session may be held for five minutes and then dropped, '
+        'and Remote Control is off. Run `squad start` to restart this conversation properly.')
+RESEND_AFTER, RESEND_ASKS, BRIEFING_STALE = 1800, 2, 7200
+
+
+def ago(seconds):
+    minutes = max(0, int(seconds // 60))
+    return '%d minutes' % minutes if minutes < 120 else '%d hours' % (minutes // 60)
+
+
+def question_name(rid, item):
+    found = re.match(r'QUESTION\s+(q\d+)', relay.first_line(item))
+    return found[1] if found else rid
+
+
+def pending(directory, role):
+    """Unacked items addressed to the role and, for management, its questions still unanswered."""
+    items = relay.items(directory)
+    waiting = [(i, item) for i, item in items.items() if item.get('to') == role and not item.get('acked_at')]
+    asked = [(i, item) for i, item in items.items() if role == 'management' and item.get('to') == 'work'
+             and item.get('kind') == 'question' and not item.get('acked_at')]
+    return waiting, asked
 
 
 def role_line(record, directory):
@@ -650,10 +662,14 @@ def role_line(record, directory):
         return ('Squad: main Project Manager session %s, started by squad start in tab %s. Own planning and delivery; '
                 'use the project-manager skill and CLI. Preserve pause and reconcile workers before dispatch.'
                 % (record['name'], record['tab']))
-    pending = unacked(directory, record['role'])
+    waiting, asked = pending(directory, record['role'])
+    parts = ['unacked ' + ', '.join(i for i, _ in waiting)] if waiting else ['nothing unacked']
+    if asked:
+        when = relay.clock()
+        parts.append('open questions ' + ', '.join('%s (%s, %s old)' % (question_name(i, item), i,
+                     ago(when - float(item.get('added_at') or when))) for i, item in asked))
     return ('Squad: %s session %s; the other session is %s; briefing %s; relay: %s.'
-            % (record['role'], record['name'], record['peer'], directory / 'briefing.md',
-               ('unacked ' + ', '.join(pending)) if pending else 'nothing unacked'))
+            % (record['role'], record['name'], record['peer'], directory / 'briefing.md', '; '.join(parts)))
 
 
 @contextmanager
@@ -676,6 +692,8 @@ def bounded_lock(directory, wait):
 
 def hook(raw):
     role, launch = os.environ.get('SQUAD_PM_ROLE'), os.environ.get('SQUAD_PM_LAUNCH')
+    if not role:
+        return by_hand()
     if role not in ROLES or not launch:
         return ''
     payload = json.loads(raw or '{}')
@@ -695,6 +713,225 @@ def hook(raw):
     return role_line(record, directory)
 
 
+# --- a session started by hand, and its tab --------------------------------------
+
+
+def hook_config():
+    config = settings(os.environ.get('SQUAD_SETTINGS') or None)
+    config.setdefault('project_dir', os.environ.get('SQUAD_PROJECT_DIR') or os.environ.get('CLAUDE_PROJECT_DIR')
+                      or os.getcwd())
+    return config
+
+
+def own_tab():
+    """(session, tab id, tab name) of this pane, read from zellij; None when it cannot be told."""
+    session, pane = os.environ.get('ZELLIJ_SESSION_NAME'), os.environ.get('ZELLIJ_PANE_ID')
+    if os.environ.get('ZELLIJ') is None or not session or not pane:
+        return None
+    out = subprocess.run(['zellij', '--session', session, 'action', 'list-panes', '--json', '--tab'],
+                         text=True, capture_output=True, timeout=5)
+    for item in json.loads(out.stdout or '[]') if out.returncode == 0 else []:
+        if not item.get('is_plugin') and str(item.get('id')) == pane:
+            return session, item['tab_id'], item.get('tab_name')
+    return None
+
+
+def tab_action(session, *args):
+    subprocess.run(['zellij', '--session', session, 'action', *args], capture_output=True, timeout=5)
+
+
+def by_hand():
+    """SessionStart without a launched role. With two sessions, a session in a role's tab takes
+    that role and gets its whole role text (no system prompt carries it); nothing is renamed,
+    because squad start names the tabs. With one, the tab is named conductor_tab as before,
+    but only this pane's own tab, by its id: never the tab the Decider happens to look at."""
+    config = hook_config()
+    found = own_tab()
+    if not found:
+        return ''
+    session, tab_id, name = found
+    if mode(config) == 'two':
+        if os.environ.get('CLAUDE_CODE_ENTRYPOINT') != 'cli':
+            return ''  # a headless run is never a role
+        role = {tab_for(config, 'work'): 'work', tab_for(config, 'management'): 'management'}.get(name)
+        if not role:
+            return ''
+        return render(config, role, pm_dir(config), names(config)) + '\n\n' + HAND
+    tab = wake.conductor_tab(config)
+    tab_action(session, 'rename-tab', '--tab-id', str(tab_id), tab)
+    return 'tab: ' + tab
+
+
+def session_end():
+    """SessionEnd: give this pane's own tab its default name back, as the one-session rename did."""
+    if os.environ.get('SQUAD_PM_ROLE') or mode(hook_config()) == 'two':
+        return
+    found = own_tab()
+    if found:
+        tab_action(found[0], 'undo-rename-tab', '--tab-id', str(found[1]))
+
+
+# --- the prompt and Stop hooks of a launched role --------------------------------
+
+
+def matched(raw):
+    """(role, pm directory, hook input) for the exact launch and session squad start recorded."""
+    role, launch = os.environ.get('SQUAD_PM_ROLE'), os.environ.get('SQUAD_PM_LAUNCH')
+    if role not in ('management', 'work') or not launch:
+        return None
+    payload = json.loads(raw or '{}')
+    if not isinstance(payload, dict) or not payload.get('session_id'):
+        return None
+    directory = pm_dir(hook_config())
+    record = load(directory, role)
+    if (not isinstance(record, dict) or record.get('launch_id') != launch
+            or record.get('session_id') != payload['session_id']):
+        return None
+    return role, directory, payload
+
+
+def prompt_hook(raw):
+    """UserPromptSubmit, management: what waits for it in the relay, every prompt until acked."""
+    found = matched(raw)
+    if not found or found[0] != 'management':
+        return ''
+    waiting, asked = pending(found[1], 'management')
+    when, lines = relay.clock(), []
+    if waiting:
+        lines.append('Relay items for you, not acked yet (the text of each: squad relay list --json). First run '
+                     'squad relay seen ID: on "new", write the labelled message, then squad relay ack ID; on '
+                     '"seen", it is a repeat, so write nothing and run squad relay ack ID:')
+        lines += ['- %s, %s old: %s' % (i, ago(when - float(item.get('added_at') or when)), relay.first_line(item))
+                  for i, item in waiting]
+    if asked:
+        lines.append('Questions you asked the work session, not answered yet:')
+        lines += ['- %s (%s), asked %s ago' % (question_name(i, item), i, ago(when - float(item.get('added_at') or when)))
+                  for i, item in asked]
+    if not lines:
+        return ''
+    return json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
+                                              'additionalContext': '\n'.join(lines)}})
+
+
+def setting(config, key, default):
+    return str(config.get(key) or config.get('board_' + key) or default).strip()
+
+
+def quiet(items, when, days):
+    """No item for the Decider added over the last `days` working days (and the relay is older)."""
+    added = [float(item['added_at']) for item in items.values() if item.get('added_at')]
+    if not added:
+        return False
+    mine = [float(item['added_at']) for item in items.values() if item.get('to') == 'management' and item.get('added_at')]
+    start, counted = when, 0
+    while counted < days:
+        start -= 86400
+        counted += time.localtime(start).tm_wday < 5
+    return max(mine) < start if mine else min(added) < start
+
+
+def touch(path, when=None):
+    path.touch()
+    if when is not None:
+        os.utime(path, (when, when))
+
+
+def status_ask(config, directory, items, when):
+    """(reason, write) for today's STATUS or the quiet-days line, or None. Each has its own mark,
+    so a morning quiet-days ask never uses up the evening STATUS: each at most once a working day."""
+    local = time.localtime(when)
+    today = time.strftime('%Y-%m-%d', local)
+    if local.tm_wday > 4 or (directory / ('status-sent-' + today)).exists():
+        return None
+    clock = re.fullmatch(r'([01]?\d|2[0-3]):([0-5]\d)', setting(config, 'status_time', '17:30'))
+    days = setting(config, 'quiet_days', '2')
+    if clock and (local.tm_hour, local.tm_min) >= (int(clock[1]), int(clock[2])):
+        mark = directory / ('status-asked-' + today)
+        reason = ("Send today's STATUS facts to the management session: squad relay add --to management "
+                  "--kind status --file F, then send it with its ref line.")
+    elif days.isdigit() and int(days) > 0 and quiet(items, when, int(days)):
+        mark = directory / ('quiet-asked-' + today)
+        reason = ('Nothing has gone to the management session for the Decider in %s working days: send it a '
+                  'one-line STATUS through the relay (is the goal on track for its date?).' % days)
+    else:
+        return None
+    if mark.exists():
+        return None
+    return reason, lambda: touch(mark)
+
+
+def briefing_ask(directory, when):
+    """(reason, write) when the briefing's "as of" line is over two hours old or missing, or None:
+    once per two hours. The time is UTC, written by date -u and read as UTC."""
+    path, mark = directory / 'briefing.md', directory / 'briefing-asked'
+    try:
+        if when - mark.stat().st_mtime < BRIEFING_STALE:
+            return None
+    except OSError:
+        pass
+    try:
+        first = (path.read_text().splitlines() or [''])[0]
+        as_of = calendar.timegm(time.strptime(re.match(r'as of (\d{4}-\d\d-\d\d \d\d:\d\d) UTC', first)[1],
+                                              '%Y-%m-%d %H:%M'))
+    except (OSError, TypeError, ValueError):
+        as_of = None
+    if as_of is not None and when - as_of < BRIEFING_STALE:
+        return None
+    return (('The briefing %s is %s. Rewrite it, under 60 lines: line 1 "as of <time> UTC", the time from '
+             "date -u +'%%Y-%%m-%%d %%H:%%M', then goal, state, next, open asks, budget."
+             % (path, 'missing' if as_of is None else 'over two hours old')),
+            lambda: touch(mark, when))
+
+
+def alert_ask(rid, item):
+    return ('Relay item %s (%s) is still not acked after two resends. Post it as an alert: write a file with that '
+            'first line and the item\'s text (squad relay list --json), then squad alert --file F.'
+            % (rid, relay.first_line(item)))
+
+
+def stop_hook(raw):
+    """Stop, work: block one turn end with every ask that is due, never while already continuing.
+    Every ask is worked out first; the marks and counters are written only once the reply is
+    built, and an ask whose mark cannot be written is dropped, so nothing is asked without a mark
+    and no mark is written for an ask that was never made."""
+    found = matched(raw)
+    if not found or found[0] != 'work' or found[2].get('stop_hook_active'):
+        return ''
+    directory, when = found[1], relay.clock()
+    items = relay.items(directory)
+    asks = []  # (reason, write)
+    waiting = {i: item for i, item in items.items() if item.get('to') == 'management' and not item.get('acked_at')}
+    due = [i for i, item in waiting.items() if int(item.get('resend_asks') or 0) < RESEND_ASKS
+           and when - max(float(item.get(k) or 0) for k in ('added_at', 'last_sent_at', 'resend_asked_at'))
+           >= RESEND_AFTER]
+    if due:
+        asks.append(('Resend relay items %s to the management session, unchanged, each with its ref line; then '
+                     'squad relay sent ID --result delivered|failed for each.' % ', '.join(due),
+                     lambda: [relay.note(directory, i, resend_asks=int(items[i].get('resend_asks') or 0) + 1,
+                                         resend_asked_at=when) for i in due]))
+    for i, item in waiting.items():
+        if (item.get('kind') in ('decision', 'warning') and int(item.get('resend_asks') or 0) >= RESEND_ASKS
+                and not item.get('alert_asked_at')
+                and when - float(item.get('resend_asked_at') or 0) >= RESEND_AFTER):
+            asks.append((alert_ask(i, item), lambda i=i: relay.note(directory, i, alert_asked_at=when)))
+    for i, item in items.items():
+        if (item.get('to') == 'work' and item.get('kind') == 'question' and not item.get('acked_at')
+                and not item.get('question_asked_at')):
+            q = question_name(i, item)
+            asks.append(('Answer question %s from the management session (relay item %s): send FOR DECIDER: '
+                         'ANSWER %s through the relay, then squad relay ack %s.' % (q, i, q, i),
+                         lambda i=i: relay.note(directory, i, question_asked_at=when)))
+    asks += [a for a in (status_ask(hook_config(), directory, items, when), briefing_ask(directory, when)) if a]
+    reasons = []
+    for reason, write in asks:
+        try:
+            write()
+        except (OSError, ValueError):
+            continue
+        reasons.append(reason)
+    return json.dumps({'decision': 'block', 'reason': '\n'.join(reasons)}) if reasons else ''
+
+
 def status(config):
     directory = pm_dir(config)
     out = {}
@@ -707,10 +944,11 @@ def status(config):
 
 def main(args=None):
     args = sys.argv[1:] if args is None else args
-    if args[:1] == ['_hook']:
+    hooks = {'_hook': hook, '_prompt': prompt_hook, '_stop': stop_hook, '_end': lambda raw: session_end()}
+    if args[:1] and args[0] in hooks:
         try:
-            line = hook(sys.stdin.read() if not sys.stdin.isatty() else '')
-        except Exception:  # noqa: BLE001 -- the hook never fails a session
+            line = hooks[args[0]](sys.stdin.read() if not sys.stdin.isatty() else '')
+        except Exception:  # noqa: BLE001 -- a hook never fails a session
             line = ''
         if line:
             print(line)
