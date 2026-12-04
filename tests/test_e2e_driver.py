@@ -173,6 +173,18 @@ class Refusal(unittest.TestCase):
             self.assertIn('REFUSED: work does not turn push off', (run.dir / 'run.log').read_text())
 
 
+class ScratchSettings(unittest.TestCase):
+    def test_both_projects_carry_remote_control_and_push_off_in_local_settings(self):
+        d = driver()
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'HOME': tmp}):
+            run = d.Run(Path(tmp) / 'e2e', keep=False)
+            run.setup()
+            local = json.loads((run.project / '.claude/settings.local.json').read_text())
+            self.assertEqual(local, {'remoteControlAtStartup': False, 'agentPushNotifEnabled': False})
+        text = (ROOT / 'tests/e2e/two_sessions.py').read_text()
+        self.assertGreaterEqual(text.count('write_quiet_local('), 3)  # defined once, used by both projects
+
+
 class Cleaning(unittest.TestCase):
     """A failed check, a TERM and an earlier run's leftovers all end with nothing of the run left."""
 
@@ -351,6 +363,30 @@ class Cleaning(unittest.TestCase):
                              text=True, timeout=60, env=dict(os.environ))
         self.assertEqual(out.returncode, 2, out.stderr)
         self.assert_nothing_left('0a0b0c', procs)
+
+    def test_a_run_of_another_folder_is_left_alone_even_when_its_session_is_listed(self):
+        # Another live run under a different test folder: its zellij session is listed and its
+        # process runs, but this folder holds no run folder for it.
+        other = self.stand_in('e2e-ffffff-work')
+        self.zstate.write_text(json.dumps(json.loads(self.zstate.read_text()) + ['e2e-squad-ffffff']))
+        done = self.d.sweep(self.base)
+        self.assertEqual(done, [])
+        self.assertIsNone(other.poll(), 'the other folder\'s live session was killed')
+        self.assertIn('e2e-squad-ffffff', json.loads(self.zstate.read_text()))
+        calls = [json.loads(line) for line in self.zlog.read_text().splitlines()]
+        self.assertFalse([c for c in calls if c[0] in ('kill-session', 'delete-session')])
+
+    def test_kill_checks_the_command_line_again_before_the_hard_kill(self):
+        # A process that ignores TERM, whose pid is then "reused" by something else: no KILL goes out.
+        sent = []
+        lines = iter([['unrelated']])  # read again just before the KILL
+        with patch.object(self.d.os, 'kill', side_effect=lambda pid, sig: sent.append(sig)), \
+                patch.object(self.d, 'gone', return_value=False), patch.object(self.d.time, 'time',
+                                                                              side_effect=[0, 99, 100, 199]), \
+                patch.object(self.d.time, 'sleep'), \
+                patch.object(self.d, 'command_line', side_effect=lambda pid: next(lines)):
+            self.d.kill(4242, self.base, {'abcdef'})
+        self.assertEqual(sent, [signal.SIGTERM])
 
     def test_a_second_run_is_refused_and_cleans_nothing(self):
         procs = self.plant(self.base / 'run-112233', '112233')

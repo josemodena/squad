@@ -155,6 +155,7 @@ class Run:
             'work_name: e2e-%s-work' % self.hex, *QUIET, 'continuation_mode: legacy', 'conductor_wake_after_minutes: 1',
             'status_time: 23:59', 'quiet_days: 0', 'github_reply_observer: false', 'quota_command: true',
             '---', '', 'Scratch settings for the two-sessions end-to-end check.', '']))
+        write_quiet_local(self.project)
         extra = project_settings(os.environ)
         if extra:
             (self.project / '.claude/settings.json').write_text(json.dumps(extra, indent=2))
@@ -460,8 +461,12 @@ def gone(pid):
     return stat[stat.rfind(')') + 2:].split()[0] in ('Z', 'X')
 
 
-def kill(pid):
+def kill(pid, base, hexes):
+    """TERM, then KILL if it is still there and its command line still shows it is one of ours: a pid
+    reused by another process in the meantime is left alone."""
     for sig, wait in ((signal.SIGTERM, 5.0), (signal.SIGKILL, 5.0)):
+        if sig == signal.SIGKILL and not ours(pid, base, hexes):
+            return
         try:
             os.kill(pid, sig)
         except OSError:
@@ -490,12 +495,12 @@ def sweep(base, only=None):
         listed = zellij_listed() if shutil.which('zellij') else []
     except OSError:
         listed = []
-    # The runs cleaned: their folders under base, and the e2e zellij sessions listed.
+    # The runs cleaned: the run folders under this base (plus the current run), nothing else. A listed
+    # session or a process of another base's run is never named here, so it is never touched.
     hexes = {p.name[4:] for p in runs} | ({only} if only else set())
     for name in listed:
         found = ZELLIJ_NAME.match(name)
-        if found and (only is None or found.group(1) == only):
-            hexes.add(found.group(1))
+        if found and found.group(1) in hexes:
             subprocess.run(['zellij', 'kill-session', name], capture_output=True)
             subprocess.run(['zellij', 'delete-session', '--force', name], capture_output=True)
             done.append('zellij session ' + name)
@@ -512,7 +517,7 @@ def sweep(base, only=None):
     pids |= {int(p.name) for p in Path('/proc').iterdir() if p.name.isdigit()}
     for pid in sorted(pids - {os.getpid()}):
         if ours(pid, base, hexes):
-            kill(pid)
+            kill(pid, base, hexes)
             done.append('process %d' % pid)
     projects = Path.home() / '.claude/projects'
     for record in records:
@@ -848,6 +853,7 @@ def check_fresh_home(run):
         'conductor_session: %s' % session, 'conductor_tab: e2e-work', 'management_tab: e2e-board',
         'management_name: e2e-%s-fresh-board' % run.hex, 'work_name: e2e-%s-fresh-work' % run.hex, *QUIET,
         'quota_command: true', '---', '']))
+    write_quiet_local(project)
     subprocess.run(['git', 'init', '-q', str(project)], check=True)
     guard(run, cwd=project, env=env)
     doctor = subprocess.run(['squad', 'doctor', '--offline'], capture_output=True, text=True, env=env, cwd=project)
@@ -950,6 +956,14 @@ def outcome(wanted, results):
     bad = [k for k, v in results.items() if v.get('status') in ('failed', 'not reached')
            and k[:1] in wanted]
     return (1 if bad else 0), missing
+
+
+def write_quiet_local(project):
+    """A second guard beside the flag settings: Remote Control and push off in the project's own local
+    settings, which Claude Code reads before anything else."""
+    (project / '.claude').mkdir(parents=True, exist_ok=True)
+    (project / '.claude/settings.local.json').write_text(json.dumps(
+        {'remoteControlAtStartup': False, 'agentPushNotifEnabled': False}, indent=2))
 
 
 def project_settings(env):

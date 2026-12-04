@@ -276,7 +276,7 @@ def remote_and_push(config):
             out.append(('FAIL', '%s; squad start refuses until it is' % error))
             continue
         if on and pm.mode(config) != 'two':
-            out.append(('NOTE', '%s: pm_sessions is one, so no session is launched with it on (%s: on)' % (what, key)))
+            out.append(('NOTE', '%s: pm_sessions is one, so squad adds nothing for it to the single session (%s: on); your own Claude Code startup setting still applies to that session' % (what, key)))
             continue
         out.append(('NOTE', '%s on for the management session (%s: on); it needs the Claude app and a claude.ai '
                     'subscription login' % (what, key)) if on else

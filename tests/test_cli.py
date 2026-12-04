@@ -302,6 +302,13 @@ class TheProjectManagerSessions(unittest.TestCase):
         self.assertTrue(push.startswith('FAIL') and 'on or off, not perhaps' in push, push)
         self.assertNotIn('Traceback', result.stderr)
 
+    def test_doctor_with_one_session_says_the_users_own_startup_setting_still_applies(self):
+        self.settings('one', 'pm_remote_control: on\npm_push: on\n')
+        [remote], _ = self.doctor_lines('Remote Control')
+        self.assertTrue(remote.startswith('NOTE'), remote)
+        self.assertIn('your own Claude Code startup setting still applies to that session', remote)
+        self.assertNotIn('no session is launched', remote)
+
     def test_status_lists_the_unacked_relay_items(self):
         self.role('work', True, 5)
         self.role('management', True, 6)
