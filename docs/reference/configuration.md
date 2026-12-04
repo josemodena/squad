@@ -34,7 +34,8 @@ It never needs secrets in this file.
 | `board_log_days` | Claude Code, board chat: days of work log kept; older day files are removed at session start and by `housekeeping.sh`; default `30`; a value that is not a whole number from 1 removes nothing |
 | `pm_sessions` | Claude Code: `one` (default) opens the Project Manager alone in `conductor_tab`, through the same launcher as `two`; `two` opens a work session in `conductor_tab` and a management session, the one the Decider talks to, in `management_tab`. `two` is not the default yet: the conductor changes it needs follow. Each role keeps a record in `<runtime>/pm/`; see [the launcher](#the-project-manager-launcher). Ignored for Codex |
 | `management_tab` | Claude Code, `pm_sessions: two`: the management session's tab; default `board` |
-| `status_time`, `quiet_days` | Claude Code, `pm_sessions: two`: the work session's end-of-turn hook asks for today's STATUS on working days (Monday to Friday, local time) after `status_time`, once a day, unless one was added to the relay; and for a one-line STATUS when nothing for the Decider went to the relay for `quiet_days` working days. Defaults `17:30` and `2`; `board_status_time` and `board_quiet_days` are read when these are unset |
+| `status_time`, `quiet_days` | Claude Code, `pm_sessions: two`: the work session's end-of-turn hook asks for today's STATUS on working days (Monday to Friday, local time) after `status_time`, once a day, unless one was added to the relay; and for a one-line STATUS when nothing for the Decider went to the relay for `quiet_days` working days. Defaults `17:30` and `2`; `board_status_time` and `board_quiet_days` are read when these are unset. The two asks keep separate marks, so a morning quiet-days ask does not stop that evening's STATUS ask |
+| `alert_public_repository` | Claude Code: `squad alert` refuses to post when the tracker repository is public (or its visibility cannot be read), because the comment would be public; `allow` posts anyway. Default unset |
 | `management_name`, `work_name` | Claude Code: the names the two sessions answer to; defaults `<folder>-<hash4>-board` and `<folder>-<hash4>-work`, where the folder name is cut to 30 characters of `[A-Za-z0-9_-]` and `hash4` is the first four hex characters of the SHA-256 of the project's absolute path |
 | `management_permission_mode` | Claude Code: the management session's `--permission-mode`; default `default`. Its own settings file allows exactly what an unattended turn needs |
 | `work_permission_mode` | Claude Code: the work (or single) session's `--permission-mode`; default unset, your own default mode. `bypassPermissions` needs the bypass prompt accepted once: `squad start` says how |
@@ -195,22 +196,33 @@ never because a tab has its name; its tab is looked up by `tab_id`.
   `conductor_tab`, but only its own tab, by id, never the focused one; session end
   resets that tab the same way.
 - The management session's prompts carry the relay items waiting for it and its
-  open questions, until acked.
+  open questions, until acked, and tell it to run `squad relay seen ID` before
+  writing: the first check of an id answers `new` (exit 0) and every later one, or
+  any check of an acked id, answers `seen` (exit 3), so a resend never reaches the
+  Decider twice. The check is recorded under the relay lock.
 - The work session's turn end is blocked once, never while it is already
   continuing for a Stop hook, with every ask that is due: resend items for
   management not acked 30 minutes after the last send or ask, at most twice per
-  item; answer each new question from management, once; today's STATUS or the
-  quiet-days line; and a briefing whose `as of` line is missing or over two hours
-  old, at most once per two hours.
+  item; once both resends of a DECISION or WARNING are used and 30 minutes more
+  have passed without an ack, `squad alert` with its first line, once; answer each
+  new question from management, once; today's STATUS or the quiet-days line; and a
+  briefing whose `as of` line is missing or over two hours
+  old, at most once per two hours. Its time is UTC, from `date -u`. The hook works
+  out every ask first and writes its marks and counters only after the reply is
+  built; an ask whose mark cannot be written is left out.
 - `squad relay add --kind status` writes `status-sent-<local date>`; the hook
-  writes `status-asked-<local date>` before it asks, and `briefing-asked`. Fields
-  the hook adds to a relay item: `resend_asks`, `resend_asked_at`,
-  `question_asked_at`.
+  writes `status-asked-<local date>` or `quiet-asked-<local date>` for the ask it
+  makes, and `briefing-asked`. Fields the hook adds to a relay item: `resend_asks`,
+  `resend_asked_at`, `alert_asked_at`, `question_asked_at`; `squad relay seen` adds
+  `seen_at`.
+- An append that finds the file's last line cut off before its newline (a crash or
+  a full disk) ends that line first, and an id in a cut-off line is never handed
+  out again.
 
 The files beside the records, for the slices that follow: `management.md` and
 `work.md` (the rendered role texts, passed with `--append-system-prompt-file`),
 `management-settings.json`, `briefing.md`, `relay.jsonl` (one JSON object per
 line, `{id, to, kind, text, added_at, sends, last_sent_at, result, acked_at}`;
 later lines for the same id override earlier ones; lock `relay.lock`), and the
-stamps `status-sent-<date>`, `status-asked-<date>`, `meeting-open` and
+stamps `status-sent-<date>`, `status-asked-<date>`, `quiet-asked-<date>`, `meeting-open` and
 `adopt.json`.

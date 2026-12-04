@@ -118,12 +118,52 @@ class Relay(unittest.TestCase):
         self.add(kind='status', text='FOR DECIDER: STATUS\nOn track.', tz='Pacific/Auckland')
         self.assertEqual([p.name for p in self.directory.glob('status-sent-*')], ['status-sent-2026-12-05'])
 
+    def test_torn_last_line_does_not_swallow_next_add(self):
+        first = self.add()
+        # An earlier write cut off before its newline (a crash or a full disk).
+        with (self.directory / 'relay.jsonl').open('a') as f:
+            f.write('{"id": "r-20261204-0002", "to": "manag')
+        rid = self.add()
+        # The id in the torn fragment is never handed out again.
+        self.assertEqual(rid, 'r-20261204-0003')
+        listed = json.loads(self.cli('list', '--json').stdout)
+        self.assertEqual([i['id'] for i in listed], [first, rid])
+        self.assertEqual(self.cli('ack', rid).stdout.strip(), 'acked ' + rid)
+        self.assertEqual(self.add(), 'r-20261204-0004')
+
+    def test_seen_answers_new_once_then_seen(self):
+        rid = self.add(to='work', kind='instruction', text='FROM DECIDER: INSTRUCTION\nPause the export work.')
+        out = self.cli('seen', rid, check=False, via_squad_sh=True)
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, 'new'))
+        out = self.cli('seen', rid, check=False)
+        self.assertEqual((out.returncode, out.stdout.strip()), (3, 'seen'))
+        # The ack stays idempotent after a check.
+        self.assertEqual(self.cli('ack', rid).stdout.strip(), 'acked ' + rid)
+        self.assertIn('duplicate', self.cli('ack', rid).stdout)
+        # An id acked without a check is seen too; an unknown id is refused.
+        other = self.add()
+        self.cli('ack', other)
+        out = self.cli('seen', other, check=False)
+        self.assertEqual((out.returncode, out.stdout.strip()), (3, 'seen'))
+        out = self.cli('seen', 'r-20261204-0099', check=False)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn('no relay item', out.stderr)
+
+    def test_concurrent_seen_answers_new_once(self):
+        rid = self.add()
+        env = {'PATH': '/usr/bin:/bin', 'HOME': str(self.base), 'SQUAD_SETTINGS': str(self.settings),
+               'SQUAD_PM_NOW': str(FRIDAY_NOON_UTC), 'TZ': 'UTC', 'PYTHONDONTWRITEBYTECODE': '1'}
+        procs = [subprocess.Popen([sys.executable, str(SCRIPTS / 'relay.py'), 'seen', rid],
+                                  stdout=subprocess.PIPE, text=True, env=env) for _ in range(10)]
+        answers = [p.communicate(timeout=60)[0].strip() for p in procs]
+        self.assertEqual(sorted(answers), ['new'] + ['seen'] * 9)
+        self.assertEqual(sorted(p.returncode for p in procs), [0] + [3] * 9)
+
     def test_alert_comments_the_file_on_the_sprint_issue(self):
         bin_dir = self.base / 'bin'
         bin_dir.mkdir()
         log = self.base / 'gh.log'
-        (bin_dir / 'gh').write_text('#!/bin/sh\nprintf "%%s\\n" "$@" >> %s\n' % log)
-        (bin_dir / 'gh').chmod(0o755)
+        self.fake_gh(bin_dir, log, 'PRIVATE')
         env = {'PATH': str(bin_dir) + ':/usr/bin:/bin', 'HOME': str(self.base), 'SQUAD_SETTINGS': str(self.settings)}
         text = self.message('WARNING: the export may miss Friday.')
         out = subprocess.run(['bash', str(SCRIPTS / 'squad.sh'), 'alert', '--file', text, '--issue', '41'],
@@ -133,6 +173,29 @@ class Relay(unittest.TestCase):
         out = subprocess.run(['bash', str(SCRIPTS / 'squad.sh'), 'alert'], text=True, capture_output=True,
                              env=env, cwd=str(self.project), timeout=30)
         self.assertNotEqual(out.returncode, 0)
+
+    def fake_gh(self, bin_dir, log, visibility):
+        (bin_dir / 'gh').write_text('#!/bin/sh\nprintf "%%s\\n" "$@" >> %s\n'
+                                    'if [ "$1 $2" = "repo view" ]; then echo %s; fi\n' % (log, visibility))
+        (bin_dir / 'gh').chmod(0o755)
+
+    def test_alert_refuses_a_public_repository_unless_allowed(self):
+        bin_dir = self.base / 'bin'
+        bin_dir.mkdir()
+        log = self.base / 'gh.log'
+        self.fake_gh(bin_dir, log, 'PUBLIC')
+        env = {'PATH': str(bin_dir) + ':/usr/bin:/bin', 'HOME': str(self.base), 'SQUAD_SETTINGS': str(self.settings)}
+        text = self.message('WARNING: the export may miss Friday.')
+        argv = ['bash', str(SCRIPTS / 'squad.sh'), 'alert', '--file', text, '--issue', '41']
+        out = subprocess.run(argv, text=True, capture_output=True, env=env, cwd=str(self.project), timeout=30)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('public', out.stderr)
+        self.assertIn('alert_public_repository: allow', out.stderr)
+        self.assertNotIn('comment', log.read_text())
+        self.settings.write_text(self.settings.read_text().replace('---\n', '---\nalert_public_repository: allow\n', 1))
+        out = subprocess.run(argv, text=True, capture_output=True, env=env, cwd=str(self.project), timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('issue\ncomment\n41\n', log.read_text())
 
 
 if __name__ == '__main__':

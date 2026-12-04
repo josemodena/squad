@@ -17,8 +17,10 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 from test_pm_sessions import PLUGIN, Fixture
+import pm_sessions
 import relay
 
 HOOKS = PLUGIN / 'hooks/scripts'
@@ -270,7 +272,7 @@ class WorkClock(Hooks):
         self.assertIn('one-line STATUS', reason)
         self.assertIn('2 working days', reason)
         self.assertEqual(self.stop(FRI_12 + 60), '')
-        (self.directory() / 'status-asked-2026-12-04').unlink()
+        (self.directory() / 'quiet-asked-2026-12-04').unlink()
         relay.ack(self.directory(), self.add(when=at(3, 15)), now=at(3, 16))  # Thursday's DONE
         self.assertEqual(self.stop(FRI_12 + 120), '')
 
@@ -317,6 +319,62 @@ class WorkClock(Hooks):
         self.assertEqual(self.stop(FRI_18 + 3600, role='management'), '')
 
 
+    def test_quiet_ask_does_not_use_up_evening_status(self):
+        relay.ack(self.directory(), self.add(when=at(1, 10)), now=at(1, 11))  # Tuesday
+        self.brief(FRI_18)
+        self.assertIn('one-line STATUS', self.stop(FRI_12))
+        self.assertIn("Send today's STATUS facts", self.stop(FRI_18))
+        self.assertEqual(self.stop(FRI_18 + 60), '')
+
+    def test_unacked_warning_after_both_resends_asks_alert_once(self):
+        self.brief(FRI_12 + 86400)
+        warning = self.add(kind='warning', text='FOR DECIDER: WARNING\nExport may slip to Monday.')
+        done = self.add()
+        for rid in (warning, done):
+            relay.sent(self.directory(), rid, 'delivered', now=FRI_12)
+        first = self.stop(FRI_12 + 31 * 60)
+        self.assertIn(warning, first)
+        self.assertNotIn('squad alert', first)
+        second = self.stop(FRI_12 + 62 * 60)
+        self.assertIn(warning, second)
+        self.assertNotIn('squad alert', second)
+        alert = self.stop(FRI_12 + 93 * 60)
+        self.assertIn('squad alert --file', alert)
+        self.assertIn(warning, alert)
+        self.assertIn('FOR DECIDER: WARNING', alert)
+        self.assertNotIn(done, alert)
+        for minutes in (130, 200, 300):
+            self.assertEqual(self.stop(FRI_12 + minutes * 60), '')
+
+    def test_counters_written_only_after_the_reply_is_built(self):
+        self.brief(FRI_12 + 86400)
+        rid = self.add()
+        relay.sent(self.directory(), rid, 'delivered', now=FRI_12)
+        payload = json.dumps({'session_id': self.ids('work')[1], 'stop_hook_active': False})
+        with mock.patch.dict(os.environ, self.env('work', now=FRI_12 + 31 * 60)), \
+                mock.patch.object(pm_sessions, 'briefing_ask', side_effect=RuntimeError('injected')):
+            with self.assertRaises(RuntimeError):
+                pm_sessions.stop_hook(payload)
+        self.assertNotIn('resend_asks', relay.items(self.directory())[rid])
+        self.assertIn(rid, self.stop(FRI_12 + 31 * 60))
+
+    def test_briefing_time_is_utc_by_command(self):
+        reason = self.stop(FRI_12)
+        self.assertIn("date -u +'%Y-%m-%d %H:%M'", reason)
+        # Written in UTC, read in UTC, whatever the local zone.
+        self.brief(FRI_12)
+        env = self.env('work', now=FRI_12 + 3 * 3600, TZ='America/Los_Angeles')
+        out = self.run_script(['bash', str(HOOKS / 'pm-hook.sh'), 'stop'],
+                              {'session_id': self.ids('work')[1], 'stop_hook_active': False}, env)
+        self.assertIn('over two hours old', out)
+        for role in ('work', 'management'):
+            self.assertIn('date -u', (self.directory() / (role + '.md')).read_text())
+
+    def test_role_texts_check_seen_before_writing(self):
+        for role in ('work', 'management'):
+            self.assertIn('squad relay seen ID', (self.directory() / (role + '.md')).read_text())
+
+
 class ManagementPrompt(Hooks):
     def test_management_prompt_shows_unacked(self):
         self.assertEqual(self.prompt(FRI_12), '')
@@ -327,6 +385,8 @@ class ManagementPrompt(Hooks):
         self.assertIn('FOR DECIDER: DONE', context)
         self.assertIn('q1', context)
         self.assertIn('40 minutes', context)
+        self.assertIn('squad relay seen ID', context)
+        self.assertIn('squad relay list --json', context)
         self.assertEqual(self.prompt(FRI_12, role='work'), '')
         relay.ack(self.directory(), report, now=FRI_12)
         relay.ack(self.directory(), question, now=FRI_12)

@@ -40,7 +40,7 @@ Usage:
   squad.sh sprint-issue
   squad.sh quota-note <sprint-issue-number>
   squad.sh alert --file <path> [--issue <number>]
-  squad.sh relay add|sent|ack|list ...
+  squad.sh relay add|sent|seen|ack|list ...
   squad.sh hold "<reason>" [--until <time>]
   squad.sh release
   squad.sh settings
@@ -617,6 +617,16 @@ cmd_alert() {
     esac
   done
   [ -n "$file" ] && [ -r "$file" ] || usage
+  # A comment on a public repository is public: refuse unless the project says so.
+  if [ "${SQUAD_ALERT_PUBLIC_REPOSITORY:-}" != "allow" ]; then
+    local visibility
+    visibility="$(gh repo view "$SQUAD_REPOSITORY" --json visibility -q .visibility 2>/dev/null || true)"
+    case "$visibility" in
+      PRIVATE|INTERNAL) ;;
+      PUBLIC) squad_die "not posted: $SQUAD_REPOSITORY is public, so anyone could read the alert. Set alert_public_repository: allow in the settings to post there anyway." ;;
+      *) squad_die "not posted: cannot tell whether $SQUAD_REPOSITORY is public. Check gh auth status, or set alert_public_repository: allow to post without the check." ;;
+    esac
+  fi
   [ -n "$number" ] || number="$(squad_current_sprint_issue)"
   require_issue_number "$number"
   gh issue comment "$number" --repo "$SQUAD_REPOSITORY" --body-file "$file"

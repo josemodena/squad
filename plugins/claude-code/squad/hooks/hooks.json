@@ -1,5 +1,5 @@
 {
-  "description": "Squad session context, handover summaries, worktree reminders, the activity record the conductor reads to wake an idle session,, board chat for the main PM, and the relay and clocks of the two Project Manager sessions. Native subagent notifications drive normal coordination; durable runtime records support recovery.",
+  "description": "Squad session context, handover summaries, worktree reminders, the activity record the conductor reads to wake an idle session, board chat for the main PM, and the relay and clocks of the two Project Manager sessions. Native subagent notifications drive normal coordination; durable runtime records support recovery.",
   "hooks": {
     "SessionStart": [
       {

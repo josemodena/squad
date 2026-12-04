@@ -8,6 +8,7 @@ overriding earlier ones, written under `<runtime>/pm/relay.lock`.
 
     relay.py add --to management|work --kind KIND --file F   (prints the id)
     relay.py sent ID --result delivered|failed
+    relay.py seen ID     (before acting: prints new, exit 0, or seen, exit 3)
     relay.py ack ID                                          (after acting on it)
     relay.py list [--to ROLE] [--unacked] [--json]
 """
@@ -17,6 +18,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import time
 
@@ -65,10 +67,26 @@ def items(directory):
 
 
 def append(directory, record):
-    with (Path(directory) / 'relay.jsonl').open('a') as f:
-        f.write(json.dumps(record, sort_keys=True) + '\n')
+    """One line, under the lock. A last line cut off before its newline (a crash, a full disk)
+    is ended first, so the record is never glued onto it and lost."""
+    with (Path(directory) / 'relay.jsonl').open('a+b') as f:
+        size = f.seek(0, os.SEEK_END)
+        torn = False
+        if size:
+            f.seek(size - 1)
+            torn = f.read(1) != b'\n'
+        f.write((b'\n' if torn else b'') + json.dumps(record, sort_keys=True).encode() + b'\n')
         f.flush()
         os.fsync(f.fileno())
+
+
+def taken_ids(directory, prefix):
+    """Every number used with the prefix, torn lines included, so an id is never handed out twice."""
+    try:
+        text = (Path(directory) / 'relay.jsonl').read_text(errors='replace')
+    except OSError:
+        return []
+    return [int(n) for n in re.findall(r'(?<!\\)"id": "' + re.escape(prefix) + r'(\d+)"', text)]
 
 
 def add(directory, to, kind, text, now=None):
@@ -78,7 +96,7 @@ def add(directory, to, kind, text, now=None):
     directory = Path(directory)
     with locked(directory):
         prefix = 'r-' + time.strftime('%Y%m%d', time.gmtime(when)) + '-'
-        taken = [int(i[len(prefix):]) for i in items(directory) if i.startswith(prefix) and i[len(prefix):].isdigit()]
+        taken = taken_ids(directory, prefix)
         rid = prefix + '%04d' % (max(taken, default=0) + 1)
         append(directory, {'id': rid, 'to': to, 'kind': kind, 'text': text, 'added_at': when, 'sends': 0,
                            'last_sent_at': None, 'result': None, 'acked_at': None})
@@ -113,6 +131,15 @@ def ack(directory, rid, now=None):
     return 'acked' if fields else 'duplicate'
 
 
+def seen(directory, rid, now=None):
+    """'new' the first time a receiver checks an id it has not acked, recorded under the lock;
+    'seen' for every later check and for an acked id."""
+    when = clock() if now is None else now
+    _, fields = update(directory, rid, lambda item: None if item.get('seen_at') or item.get('acked_at')
+                       else {'seen_at': when})
+    return 'new' if fields else 'seen'
+
+
 def note(directory, rid, **fields):
     update(directory, rid, lambda item: fields)
 
@@ -131,6 +158,7 @@ def main(args=None):
     s = sub.add_parser('sent')
     s.add_argument('id')
     s.add_argument('--result', required=True, choices=('delivered', 'failed'))
+    sub.add_parser('seen').add_argument('id')
     sub.add_parser('ack').add_argument('id')
     li = sub.add_parser('list')
     li.add_argument('--to', choices=sorted(KINDS))
@@ -143,6 +171,10 @@ def main(args=None):
     elif opts.command == 'sent':
         sent(directory, opts.id, opts.result)
         print('recorded %s %s' % (opts.id, opts.result))
+    elif opts.command == 'seen':
+        answer = seen(directory, opts.id)
+        print(answer)
+        return 0 if answer == 'new' else 3
     elif opts.command == 'ack':
         if ack(directory, opts.id) == 'acked':
             print('acked ' + opts.id)

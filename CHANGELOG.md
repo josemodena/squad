@@ -24,15 +24,21 @@ Claude Code, the Project Manager launcher (first part of two conversations):
 - `squad start` from a plain terminal now opens the Project Manager in the zellij
   session (`conductor_session`, default `claude`, created if needed) and attaches
   you, where 0.9.1 refused with "Run inside Zellij".
-- `squad relay add|sent|ack|list`: every message between the two sessions is
+- `squad relay add|sent|seen|ack|list`: every message between the two sessions is
   written with an id before it is sent and acknowledged by the receiver after it
-  has acted; a second delivery of an acknowledged id is a duplicate.
+  has acted. The receiver checks `squad relay seen ID` before writing, so a resend
+  of a message it already has reaches the Decider once. A cut-off last line in the
+  relay file no longer swallows the next message.
 - `squad alert --file F` posts an alert on the running sprint issue, the
-  management session's fallback when a phone push is not sent.
+  management session's fallback when a phone push is not sent. It refuses a public
+  repository unless `alert_public_repository: allow` is set.
 - Hooks for the two sessions: the role and relay line at every start, resume and
   compaction; waiting relay items on each management prompt; the work session's
   turn end asks for resends after 30 minutes (twice at most), answers to open
-  questions, today's STATUS after `status_time` and a fresh briefing. A session
+  questions, today's STATUS after `status_time` (the quiet-days line has its own
+  mark), a fresh briefing in UTC, and `squad alert` once for a DECISION or WARNING
+  still not acked after both resends. Marks are written only once the reply is
+  built. A session
   started by hand in a role's tab gets its role text and a warning.
 - A session's tab rename at start, and its reset at end, now target the pane's
   own tab by id. Before, they renamed whichever tab was focused, which could be

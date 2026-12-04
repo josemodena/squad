@@ -798,8 +798,9 @@ def prompt_hook(raw):
     waiting, asked = pending(found[1], 'management')
     when, lines = relay.clock(), []
     if waiting:
-        lines.append('Relay items for you, not acked yet. Write the labelled message, then squad relay ack ID; '
-                     'an id you acked before is a duplicate, so write nothing for it:')
+        lines.append('Relay items for you, not acked yet (the text of each: squad relay list --json). First run '
+                     'squad relay seen ID: on "new", write the labelled message, then squad relay ack ID; on '
+                     '"seen", it is a repeat, so write nothing and run squad relay ack ID:')
         lines += ['- %s, %s old: %s' % (i, ago(when - float(item.get('added_at') or when)), relay.first_line(item))
                   for i, item in waiting]
     if asked:
@@ -829,36 +830,43 @@ def quiet(items, when, days):
     return max(mine) < start if mine else min(added) < start
 
 
+def touch(path, when=None):
+    path.touch()
+    if when is not None:
+        os.utime(path, (when, when))
+
+
 def status_ask(config, directory, items, when):
-    """Today's STATUS, or the quiet-days line: asked at most once a working day, mark first."""
+    """(reason, write) for today's STATUS or the quiet-days line, or None. Each has its own mark,
+    so a morning quiet-days ask never uses up the evening STATUS: each at most once a working day."""
     local = time.localtime(when)
     today = time.strftime('%Y-%m-%d', local)
-    mark = directory / ('status-asked-' + today)
-    if local.tm_wday > 4 or mark.exists() or (directory / ('status-sent-' + today)).exists():
-        return ''
+    if local.tm_wday > 4 or (directory / ('status-sent-' + today)).exists():
+        return None
     clock = re.fullmatch(r'([01]?\d|2[0-3]):([0-5]\d)', setting(config, 'status_time', '17:30'))
     days = setting(config, 'quiet_days', '2')
     if clock and (local.tm_hour, local.tm_min) >= (int(clock[1]), int(clock[2])):
+        mark = directory / ('status-asked-' + today)
         reason = ("Send today's STATUS facts to the management session: squad relay add --to management "
                   "--kind status --file F, then send it with its ref line.")
     elif days.isdigit() and int(days) > 0 and quiet(items, when, int(days)):
+        mark = directory / ('quiet-asked-' + today)
         reason = ('Nothing has gone to the management session for the Decider in %s working days: send it a '
                   'one-line STATUS through the relay (is the goal on track for its date?).' % days)
     else:
-        return ''
-    try:
-        mark.touch()
-    except OSError:
-        return ''
-    return reason
+        return None
+    if mark.exists():
+        return None
+    return reason, lambda: touch(mark)
 
 
 def briefing_ask(directory, when):
-    """The briefing, when its "as of" line is over two hours old or missing: once per two hours."""
+    """(reason, write) when the briefing's "as of" line is over two hours old or missing, or None:
+    once per two hours. The time is UTC, written by date -u and read as UTC."""
     path, mark = directory / 'briefing.md', directory / 'briefing-asked'
     try:
         if when - mark.stat().st_mtime < BRIEFING_STALE:
-            return ''
+            return None
     except OSError:
         pass
     try:
@@ -868,40 +876,59 @@ def briefing_ask(directory, when):
     except (OSError, TypeError, ValueError):
         as_of = None
     if as_of is not None and when - as_of < BRIEFING_STALE:
-        return ''
-    try:
-        mark.touch()
-        os.utime(mark, (when, when))
-    except OSError:
-        return ''
-    return ('The briefing %s is %s. Rewrite it, under 60 lines: line 1 "as of YYYY-MM-DD HH:MM UTC", then goal, '
-            'state, next, open asks, budget.' % (path, 'missing' if as_of is None else 'over two hours old'))
+        return None
+    return (('The briefing %s is %s. Rewrite it, under 60 lines: line 1 "as of <time> UTC", the time from '
+             "date -u +'%%Y-%%m-%%d %%H:%%M', then goal, state, next, open asks, budget."
+             % (path, 'missing' if as_of is None else 'over two hours old')),
+            lambda: touch(mark, when))
+
+
+def alert_ask(rid, item):
+    return ('Relay item %s (%s) is still not acked after two resends. Post it as an alert: write a file with that '
+            'first line and the item\'s text (squad relay list --json), then squad alert --file F.'
+            % (rid, relay.first_line(item)))
 
 
 def stop_hook(raw):
-    """Stop, work: block one turn end with every ask that is due, never while already continuing."""
+    """Stop, work: block one turn end with every ask that is due, never while already continuing.
+    Every ask is worked out first; the marks and counters are written only once the reply is
+    built, and an ask whose mark cannot be written is dropped, so nothing is asked without a mark
+    and no mark is written for an ask that was never made."""
     found = matched(raw)
     if not found or found[0] != 'work' or found[2].get('stop_hook_active'):
         return ''
-    directory, when, reasons = found[1], relay.clock(), []
+    directory, when = found[1], relay.clock()
     items = relay.items(directory)
-    due = [i for i, item in items.items() if item.get('to') == 'management' and not item.get('acked_at')
-           and int(item.get('resend_asks') or 0) < RESEND_ASKS
+    asks = []  # (reason, write)
+    waiting = {i: item for i, item in items.items() if item.get('to') == 'management' and not item.get('acked_at')}
+    due = [i for i, item in waiting.items() if int(item.get('resend_asks') or 0) < RESEND_ASKS
            and when - max(float(item.get(k) or 0) for k in ('added_at', 'last_sent_at', 'resend_asked_at'))
            >= RESEND_AFTER]
-    for i in due:
-        relay.note(directory, i, resend_asks=int(items[i].get('resend_asks') or 0) + 1, resend_asked_at=when)
     if due:
-        reasons.append('Resend relay items %s to the management session, unchanged, each with its ref line; then '
-                       'squad relay sent ID --result delivered|failed for each.' % ', '.join(due))
+        asks.append(('Resend relay items %s to the management session, unchanged, each with its ref line; then '
+                     'squad relay sent ID --result delivered|failed for each.' % ', '.join(due),
+                     lambda: [relay.note(directory, i, resend_asks=int(items[i].get('resend_asks') or 0) + 1,
+                                         resend_asked_at=when) for i in due]))
+    for i, item in waiting.items():
+        if (item.get('kind') in ('decision', 'warning') and int(item.get('resend_asks') or 0) >= RESEND_ASKS
+                and not item.get('alert_asked_at')
+                and when - float(item.get('resend_asked_at') or 0) >= RESEND_AFTER):
+            asks.append((alert_ask(i, item), lambda i=i: relay.note(directory, i, alert_asked_at=when)))
     for i, item in items.items():
         if (item.get('to') == 'work' and item.get('kind') == 'question' and not item.get('acked_at')
                 and not item.get('question_asked_at')):
-            relay.note(directory, i, question_asked_at=when)
             q = question_name(i, item)
-            reasons.append('Answer question %s from the management session (relay item %s): send FOR DECIDER: '
-                           'ANSWER %s through the relay, then squad relay ack %s.' % (q, i, q, i))
-    reasons += [r for r in (status_ask(hook_config(), directory, items, when), briefing_ask(directory, when)) if r]
+            asks.append(('Answer question %s from the management session (relay item %s): send FOR DECIDER: '
+                         'ANSWER %s through the relay, then squad relay ack %s.' % (q, i, q, i),
+                         lambda i=i: relay.note(directory, i, question_asked_at=when)))
+    asks += [a for a in (status_ask(hook_config(), directory, items, when), briefing_ask(directory, when)) if a]
+    reasons = []
+    for reason, write in asks:
+        try:
+            write()
+        except (OSError, ValueError):
+            continue
+        reasons.append(reason)
     return json.dumps({'decision': 'block', 'reason': '\n'.join(reasons)}) if reasons else ''
 
 
