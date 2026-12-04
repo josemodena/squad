@@ -199,7 +199,7 @@ def status_lines(config):
         alive = pm.live(record)
         state = ('busy' if wake.busy_reason(seen, at) else 'idle') if alive and seen else '-'
         last = wake.stamp(seen['last_stop_at']) if seen.get('last_stop_at') else 'none'
-        pending = pm.unacked(pm.pm_dir(config), role) if role != 'single' else []
+        pending = [i for i, _ in pm.pending(pm.pm_dir(config), role)[0]] if role != 'single' else []
         lines.append('%s: tab %s, name %s, %s, %s, last turn %s, relay %s, Remote Control %s' % (
             role, record.get('tab'), record.get('name'), 'live' if alive else 'dead', state, last,
             ('unacked ' + ', '.join(pending)) if pending else 'nothing unacked',

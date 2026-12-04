@@ -244,6 +244,19 @@ class TheProjectManagerSessions(unittest.TestCase):
         for text in ('tab board', 'dead', 'Remote Control on'):
             self.assertIn(text, management)
 
+    def test_status_lists_the_unacked_relay_items(self):
+        self.role('work', True, 5)
+        self.role('management', True, 6)
+        (self.base / 'msg').write_text('a decision is needed')
+        added = self.squad('relay', 'add', '--to', 'management', '--kind', 'decision', '--file', str(self.base / 'msg'))
+        self.assertEqual(added.returncode, 0, added.stdout + added.stderr)
+        rid = added.stdout.strip()
+        lines = self.squad('status').stderr.splitlines()
+        management = next(line for line in lines if line.startswith('management:'))
+        work = next(line for line in lines if line.startswith('work:'))
+        self.assertIn('relay unacked ' + rid, management)
+        self.assertIn('relay nothing unacked', work)
+
     def test_doctor_flags_refuse_inbound(self):
         (self.project / '.claude/settings.json').write_text(json.dumps({'crossSessionInbound': 'refuse'}))
         [line], result = self.doctor_lines('messages between the two sessions')
