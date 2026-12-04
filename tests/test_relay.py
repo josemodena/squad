@@ -210,9 +210,44 @@ class Relay(unittest.TestCase):
         self.assertNotEqual(out.returncode, 0)
 
     def fake_gh(self, bin_dir, log, visibility):
+        # Logs its argv; a body read from standard input (--body-file -) is logged after "stdin:".
         (bin_dir / 'gh').write_text('#!/bin/sh\nprintf "%%s\\n" "$@" >> %s\n'
-                                    'if [ "$1 $2" = "repo view" ]; then echo %s; fi\n' % (log, visibility))
+                                    'if [ "$1 $2" = "repo view" ]; then echo %s; fi\n'
+                                    'for a in "$@"; do [ "$a" = - ] && { printf "stdin:" >> %s; cat >> %s; }; done\n'
+                                    'exit 0\n' % (log, visibility, log, log))
         (bin_dir / 'gh').chmod(0o755)
+
+    def test_alert_takes_its_text_inline_so_no_file_is_written(self):
+        bin_dir = self.base / 'bin'
+        bin_dir.mkdir()
+        log = self.base / 'gh.log'
+        self.fake_gh(bin_dir, log, 'PRIVATE')
+        env = {'PATH': str(bin_dir) + ':/usr/bin:/bin', 'HOME': str(self.base), 'SQUAD_SETTINGS': str(self.settings)}
+
+        def alert(*args):
+            log.write_text('')
+            # --issue first: everything after -- is the text.
+            return subprocess.run(['bash', str(SCRIPTS / 'squad.sh'), 'alert', '--issue', '41', *args], text=True,
+                                  capture_output=True, env=env, cwd=str(self.project), timeout=30)
+        for args, body in ((('--text', "WARNING: the owner's export may miss Friday."),
+                            "WARNING: the owner's export may miss Friday."),
+                           (('--text=-x leads with a dash',), '-x leads with a dash'),
+                           (('--text', '--looks like a flag'), '--looks like a flag'),
+                           (('--', '-- and after the separator'), '-- and after the separator')):
+            with self.subTest(args=args):
+                out = alert(*args)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertIn('issue\ncomment\n41\n--repo\nexample/project\n--body-file\n-\n', log.read_text())
+                self.assertIn('stdin:' + body + '\n', log.read_text())
+        for args in (('--text', ''), ('--text=  ',), ('--text',), ('--',)):
+            with self.subTest(empty=args):
+                out = alert(*args)
+                self.assertNotEqual(out.returncode, 0)
+                self.assertNotIn('comment', log.read_text())
+        out = subprocess.run(['bash', str(SCRIPTS / 'squad.sh'), 'alert', '--file', str(self.base / 'x'), '--text', 'y'],
+                             text=True, capture_output=True, env=env, cwd=str(self.project), timeout=30)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('one of', out.stderr)
 
     def test_alert_refuses_a_public_repository_unless_allowed(self):
         bin_dir = self.base / 'bin'

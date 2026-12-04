@@ -221,10 +221,12 @@ def status_lines(config):
         state = ('busy' if wake.busy_reason(seen, at) else 'idle') if alive and seen else '-'
         last = wake.stamp(seen['last_stop_at']) if seen.get('last_stop_at') else 'none'
         pending = [i for i, _ in pm.pending(pm.pm_dir(config), role)[0]] if role != 'single' else []
-        lines.append('%s: tab %s, name %s, %s, %s, last turn %s, relay %s, Remote Control %s' % (
+        # A record from before pm_push has no push key: the management session pushed then.
+        push = record.get('push', role == 'management')
+        lines.append('%s: tab %s, name %s, %s, %s, last turn %s, relay %s, Remote Control %s, push %s' % (
             role, record.get('tab'), record.get('name'), 'live' if alive else 'dead', state, last,
             ('unacked ' + ', '.join(pending)) if pending else 'nothing unacked',
-            'on' if record.get('remote_control') else 'off'))
+            'on' if record.get('remote_control') else 'off', 'on' if push else 'off'))
     return lines
 
 
@@ -264,6 +266,25 @@ def hand_started(config, role, record):
     return None
 
 
+def remote_and_push(config):
+    """What pm_remote_control and pm_push do to the launched sessions."""
+    out = []
+    for key, what in (('pm_remote_control', 'Remote Control'), ('pm_push', 'push notifications')):
+        try:
+            on = pm.switch(config, key)
+        except ValueError as error:
+            out.append(('FAIL', '%s; squad start refuses until it is' % error))
+            continue
+        if on and pm.mode(config) != 'two':
+            out.append(('NOTE', '%s: pm_sessions is one, so no session is launched with it on (%s: on)' % (what, key)))
+            continue
+        out.append(('NOTE', '%s on for the management session (%s: on); it needs the Claude app and a claude.ai '
+                    'subscription login' % (what, key)) if on else
+                   ('OK', '%s off for every launched session (%s: off), whatever your own Claude Code settings say'
+                    % (what, key)))
+    return out
+
+
 def doctor(config):
     checks = []   # (status, text); status is OK, FAIL or NOTE
     two = pm.mode(config) == 'two'
@@ -298,8 +319,7 @@ def doctor(config):
             if other:
                 checks.append(('FAIL', 'tab %s holds a conversation started by hand, not by squad start: type /exit '
                                'there, then run squad start' % other[0]))
-        checks.append(('NOTE', 'the management session turns Remote Control on and may push to your phone; both '
-                       'need the Claude app and a claude.ai subscription login'))
+    checks += remote_and_push(config)
     retired = pm.retired_notice(config)
     if retired:
         checks.append(('NOTE', retired))

@@ -1,12 +1,21 @@
-"""The two-sessions end-to-end driver's own logic: which checks run, the exit code, its settings.
+"""The two-sessions end-to-end driver's own logic: which checks run, the exit code, its settings,
+the refusal before launch and the cleaning on every exit path.
 
 The driver itself is opt-in and needs real zellij and Claude Code; these tests
-import it and call its pure parts only. Nothing is started.
+import it and call its parts with a fake zellij on PATH and plain sleeping
+processes standing in for Claude Code. No Claude Code or zellij session is started.
 """
 import importlib
+import json
 import os
 from pathlib import Path
+import re
+import signal
+import subprocess
 import sys
+import tempfile
+import textwrap
+import time
 import unittest
 from unittest.mock import patch
 
@@ -73,6 +82,284 @@ class Settings(unittest.TestCase):
         dead = live.replace(', live,', ', dead,')
         self.assertEqual(self.d.still_live(live + '\n' + dead.replace('work:', 'management:')), ['work'])
         self.assertEqual(self.d.still_live(dead), [])
+
+
+
+# A zellij that knows only the session list: list-sessions, kill-session, delete-session; every call logged.
+FAKE_ZELLIJ = textwrap.dedent('''
+    import json, os, sys
+    state_path, log = os.environ['FAKE_ZELLIJ_STATE'], os.environ['FAKE_ZELLIJ_LOG']
+    args = sys.argv[1:]
+    with open(log, 'a') as f:
+        f.write(json.dumps(args) + '\\n')
+    state = json.load(open(state_path))
+    if args[:1] == ['list-sessions']:
+        if not state:
+            print('No active zellij sessions found.', file=sys.stderr)
+            sys.exit(1)
+        for name in state:
+            print(name + ' [Created 1h ago]')
+    elif args[:1] in (['kill-session'], ['delete-session']):
+        name = args[-1]
+        if name not in state:
+            sys.exit(1)
+        state.remove(name)
+        json.dump(state, open(state_path, 'w'))
+''')
+
+
+def quiet_plan():
+    """A dry-run plan of squad start with both sessions quiet, in the launcher's own shape."""
+    return {'roles': [
+        {'role': 'work', 'argv': ['claude', '-n', 'e2e-abcdef-work', '--settings', json.dumps(
+            {'crossSessionInbound': 'accept', 'remoteControlAtStartup': False, 'agentPushNotifEnabled': False}),
+            'prompt']},
+        {'role': 'management', 'argv': ['claude', '-n', 'e2e-abcdef-board', '--settings', '/x/management-settings.json',
+                                        'Greet']}],
+        'management_settings': {'crossSessionInbound': 'accept', 'remoteControlAtStartup': False,
+                                'agentPushNotifEnabled': False}}
+
+
+class Refusal(unittest.TestCase):
+    def setUp(self):
+        self.d = driver()
+
+    def test_a_quiet_plan_passes(self):
+        self.assertEqual(self.d.refusal(quiet_plan()), [])
+
+    def test_remote_control_or_push_on_either_session_is_refused(self):
+        def changed(edit):
+            plan = quiet_plan()
+            edit(plan)
+            return self.d.refusal(plan)
+        work = lambda plan: plan['roles'][0]['argv']  # noqa: E731
+        management = lambda plan: plan['roles'][1]['argv']  # noqa: E731
+        cases = {
+            'management flag': lambda p: management(p).insert(-1, '--remote-control'),
+            'management flag with a name': lambda p: management(p).insert(-1, '--remote-control=e2e'),
+            'work flag': lambda p: work(p).insert(-1, '--remote-control'),
+            'management push': lambda p: p['management_settings'].update(agentPushNotifEnabled=True),
+            'management remote at startup unset': lambda p: p['management_settings'].pop('remoteControlAtStartup'),
+            'work push unset': lambda p: work(p).__setitem__(4, json.dumps({'crossSessionInbound': 'accept',
+                                                                           'remoteControlAtStartup': False})),
+            'work without settings': lambda p: work(p).__delitem__(slice(3, 5)),
+            'no management settings shown': lambda p: p.pop('management_settings'),
+            'no session': lambda p: p.__setitem__('roles', []),
+        }
+        for what, edit in cases.items():
+            with self.subTest(what):
+                self.assertTrue(changed(edit), what)
+        self.assertTrue(self.d.refusal(quiet_plan(), {'remoteControlAtStartup': True}))
+        self.assertTrue(self.d.refusal(quiet_plan(), {'agentPushNotifEnabled': True}))
+
+    def test_the_runs_own_settings_pass_the_launchers_dry_run(self):
+        # The launcher itself, in dry-run mode, with the settings the run writes: nothing is started.
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'HOME': tmp}):
+            run = self.d.Run(Path(tmp) / 'e2e', keep=False)
+            run.setup()
+            with patch.object(self.d, 'managed_settings', return_value=None):
+                self.d.guard(run)
+            text = (run.dir / 'run.log').read_text()
+            self.assertIn('no session carries Remote Control or push', text)
+            for key in ('pm_remote_control', 'pm_push'):
+                with self.assertRaises(ValueError):
+                    run.set_setting(key, 'on')
+            # The same settings turned on are refused before any launch.
+            path = run.settings_path()
+            path.write_text(path.read_text().replace('pm_push: off', 'pm_push: on'))
+            with patch.object(self.d, 'managed_settings', return_value=None), self.assertRaises(SystemExit) as raised:
+                self.d.guard(run)
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn('REFUSED: work does not turn push off', (run.dir / 'run.log').read_text())
+
+
+class Cleaning(unittest.TestCase):
+    """A failed check, a TERM and an earlier run's leftovers all end with nothing of the run left."""
+
+    def setUp(self):
+        self.d = driver()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.base = self.tmp / 'e2e'
+        self.home = self.tmp / 'home'
+        (self.home / '.claude/projects').mkdir(parents=True)
+        bin_dir = self.tmp / 'bin'
+        bin_dir.mkdir()
+        (bin_dir / 'zellij').write_text('#!' + sys.executable + '\n' + FAKE_ZELLIJ)
+        (bin_dir / 'zellij').chmod(0o755)
+        self.zstate = self.tmp / 'zellij.json'
+        self.zlog = self.tmp / 'zellij.log'
+        self.zstate.write_text(json.dumps(['claude']))
+        self.zlog.touch()
+        self.env = {'PATH': '%s:%s' % (bin_dir, os.environ['PATH']), 'HOME': str(self.home),
+                    'FAKE_ZELLIJ_STATE': str(self.zstate), 'FAKE_ZELLIJ_LOG': str(self.zlog),
+                    'SQUAD_E2E_DIR': str(self.base)}
+        p = patch.dict(os.environ, self.env)
+        p.start()
+        self.addCleanup(p.stop)
+        self.procs = []
+        self.addCleanup(self.reap)
+
+    def reap(self):
+        for proc in self.procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    def stand_in(self, name):
+        """A sleeping process whose command line carries `-n NAME`, as a Claude Code session's does."""
+        proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)', '-n', name])
+        self.procs.append(proc)
+        return proc
+
+    def plant(self, folder, hexid, decoy=None):
+        """A run's leftovers: its zellij session, two live sessions with records and transcripts."""
+        state = folder / 'state/runtime/pm'
+        state.mkdir(parents=True)
+        procs = []
+        for role, suffix in (('work', 'work'), ('management', 'board')):
+            proc = self.stand_in('e2e-%s-%s' % (hexid, suffix))
+            procs.append(proc)
+            sid = '%s-%s' % (hexid, role)
+            (state / (role + '.json')).write_text(json.dumps({'pid': proc.pid, 'session_id': sid}))
+            transcript = self.home / '.claude/projects/-elsewhere' / (sid + '.jsonl')
+            transcript.parent.mkdir(parents=True, exist_ok=True)
+            transcript.write_text('{}\n')
+        if decoy:
+            (state / 'single.json').write_text(json.dumps({'pid': decoy.pid, 'session_id': 'not-ours'}))
+        key = self.home / '.claude/projects' / re.sub(r'[^A-Za-z0-9]', '-', str(
+            (folder / 'e2e-project').resolve()))
+        key.mkdir(parents=True)
+        (key / 'x.jsonl').write_text('{}\n')
+        listed = json.loads(self.zstate.read_text())
+        self.zstate.write_text(json.dumps(listed + ['e2e-squad-' + hexid]))
+        return procs
+
+    def assert_nothing_left(self, hexid, procs):
+        for proc in procs:
+            self.assertIsNotNone(proc.wait(timeout=10), 'a stand-in session still runs')
+        self.assertFalse((self.base / ('run-' + hexid)).exists())
+        self.assertEqual(list(self.home.glob('.claude/projects/*/%s-*.jsonl' % hexid)), [])
+        self.assertEqual([p.name for p in (self.home / '.claude/projects').iterdir() if 'run-' + hexid in p.name], [])
+        self.assertEqual(json.loads(self.zstate.read_text()), ['claude'])
+        calls = [json.loads(line) for line in self.zlog.read_text().splitlines()]
+        self.assertIn(['kill-session', 'e2e-squad-' + hexid], calls)
+        self.assertFalse([c for c in calls if 'claude' in c], 'the session named claude was touched')
+
+    def fake_start(self, sessions):
+        def check_start(run):
+            sessions.extend(self.plant(run.dir, run.hex))
+            run.result('1', 'passed', 'stand-ins started')
+            return True
+        return check_start
+
+    def test_a_failing_check_leaves_nothing_behind(self):
+        sessions = []
+
+        def check_question(run):
+            raise AssertionError('the question was not answered')
+        start = self.fake_start(sessions)
+        steps = ((start, ('1',)), (check_question, ('3',)))
+        with patch.object(self.d, 'BASE', str(self.base)), patch.object(self.d, 'check_start', start), \
+                patch.object(self.d, 'STEPS', steps), patch.object(self.d, 'guard'):
+            code = self.d.main(['--only', '3'])
+        self.assertEqual(code, 1)
+        [folder_hex] = {c[-1][len('e2e-squad-'):] for c in map(json.loads, self.zlog.read_text().splitlines())
+                        if c[0] == 'kill-session'}
+        self.assert_nothing_left(folder_hex, sessions)
+
+    def test_a_term_leaves_nothing_behind(self):
+        # The driver runs as its own process; its first check starts the stand-ins and then hangs.
+        ready = self.tmp / 'ready.json'
+        script = self.tmp / 'hang.py'
+        script.write_text(textwrap.dedent('''
+            import json, subprocess, sys, time
+            from pathlib import Path
+            from unittest.mock import patch
+            sys.path.insert(0, %r)
+            import two_sessions as d
+
+            def check_start(run):
+                state = run.dir / 'state/runtime/pm'
+                state.mkdir(parents=True)
+                pids = []
+                for role, suffix in (('work', 'work'), ('management', 'board')):
+                    proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)', '-n',
+                                             'e2e-%%s-%%s' %% (run.hex, suffix)])
+                    pids.append(proc.pid)
+                    (state / (role + '.json')).write_text(json.dumps({'pid': proc.pid, 'session_id': run.hex + role}))
+                listed = json.load(open(%r))
+                json.dump(listed + [run.session], open(%r, 'w'))
+                Path(%r).write_text(json.dumps({'hex': run.hex, 'pids': pids}))
+                time.sleep(120)
+                return True
+
+            with patch.object(d, 'check_start', check_start), patch.object(d, 'guard'), \\
+                    patch.object(d, 'STEPS', ((check_start, ('1',)),)):
+                sys.exit(d.main(['--only', '1']))
+        ''' % (str(Path(self.d.__file__).parent), str(self.zstate), str(self.zstate), str(ready))))
+        proc = subprocess.Popen([sys.executable, '-B', str(script)], env=dict(os.environ), stdout=subprocess.DEVNULL)
+        self.procs.append(proc)
+        deadline = time.time() + 30
+        while not ready.exists() and time.time() < deadline:
+            time.sleep(0.1)
+        seen = json.loads(ready.read_text())
+        self.assertTrue((self.base / ('run-' + seen['hex'])).exists())
+        proc.send_signal(signal.SIGTERM)
+        self.assertEqual(proc.wait(timeout=30), 128 + signal.SIGTERM)
+        for pid in seen['pids']:
+            deadline = time.time() + 10
+            while not self.d.gone(pid) and time.time() < deadline:
+                time.sleep(0.1)
+            self.assertTrue(self.d.gone(pid), 'stand-in %d still runs' % pid)
+        self.assert_nothing_left(seen['hex'], [])
+
+    def test_the_next_run_cleans_an_earlier_leftover_and_nothing_else(self):
+        decoy = self.stand_in('someone-else-board')
+        lookalike = self.stand_in('e2e-not-a-run-work')
+        # A run elsewhere (another SQUAD_E2E_DIR): its name has the shape, but no folder here names it.
+        elsewhere = self.stand_in('e2e-ffffff-work')
+        procs = self.plant(self.base / 'run-a1b2c3', 'a1b2c3', decoy=decoy)
+        self.zstate.write_text(json.dumps(json.loads(self.zstate.read_text()) + ['squad-e2e-a1b2c3', 'e2e-work']))
+        done = self.d.sweep(self.base)
+        self.assertIn('zellij session e2e-squad-a1b2c3', done)
+        self.assertIsNone(decoy.poll(), 'a recorded process without the run\'s name was killed')
+        self.assertIsNone(lookalike.poll())
+        self.assertIsNone(elsewhere.poll())
+        self.zstate.write_text(json.dumps([n for n in json.loads(self.zstate.read_text())
+                                           if n not in ('squad-e2e-a1b2c3', 'e2e-work')]))
+        self.assert_nothing_left('a1b2c3', procs)
+
+    def test_keep_keeps_the_files_but_never_the_sessions(self):
+        procs = self.plant(self.base / 'run-d4e5f6', 'd4e5f6')
+        (self.base / 'run-d4e5f6/KEEP').touch()
+        self.d.sweep(self.base)
+        for proc in procs:
+            self.assertIsNotNone(proc.wait(timeout=10))
+        self.assertTrue((self.base / 'run-d4e5f6/state').exists())
+        self.assertNotIn('e2e-squad-d4e5f6', json.loads(self.zstate.read_text()))
+
+    def test_the_shell_entry_sweeps_on_exit_even_when_the_driver_fails(self):
+        # The shell entry's own checks pass with stand-ins; the driver then exits on a bad argument
+        # before its own sweep, so only the trap can have cleaned the leftover.
+        bin_dir = Path(self.env['PATH'].split(':')[0])
+        (bin_dir / 'claude').write_text('#!/bin/sh\nexit 0\n')
+        (bin_dir / 'claude').chmod(0o755)
+        procs = self.plant(self.base / 'run-0a0b0c', '0a0b0c')
+        out = subprocess.run(['bash', str(ROOT / 'tests/e2e/two-sessions.sh'), '--only', '9'], capture_output=True,
+                             text=True, timeout=60, env=dict(os.environ))
+        self.assertEqual(out.returncode, 2, out.stderr)
+        self.assert_nothing_left('0a0b0c', procs)
+
+    def test_a_second_run_is_refused_and_cleans_nothing(self):
+        procs = self.plant(self.base / 'run-112233', '112233')
+        with self.d.exclusive(self.base), self.assertRaises(SystemExit) as raised:
+            with patch.object(self.d, 'BASE', str(self.base)):
+                self.d.main(['--sweep'])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertTrue(all(p.poll() is None for p in procs))
+        self.assertTrue((self.base / 'run-112233').exists())
 
 
 if __name__ == '__main__':

@@ -39,7 +39,7 @@ Usage:
   squad.sh board [--sprint "<name>"]
   squad.sh sprint-issue
   squad.sh quota-note <sprint-issue-number>
-  squad.sh alert --file <path> [--issue <number>]
+  squad.sh alert --file <path> | --text '<text>' [--issue <number>]
   squad.sh relay add|sent|seen|ack|list ...
   squad.sh hold "<reason>" [--until <time>]
   squad.sh release
@@ -607,16 +607,26 @@ cmd_sprint_issue() {
 
 # The phone alert's fallback for the management session: the alert text, as a
 # comment on the running sprint issue (or the one named).
+# The text comes from --file, or inline with --text TEXT, --text=TEXT or after --
+# (for text that starts with -), so an unattended session need not write a file.
 cmd_alert() {
-  local file="" number=""
+  local file="" number="" text="" inline=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --file)  file="${2:-}"; shift 2 ;;
-      --issue) number="${2:-}"; shift 2 ;;
+      --file)  [ "$#" -ge 2 ] || usage; file="$2"; shift 2 ;;
+      --issue) [ "$#" -ge 2 ] || usage; number="$2"; shift 2 ;;
+      --text)  [ "$#" -ge 2 ] || squad_die "the alert is empty: give its text"; text="$2"; inline=1; shift 2 ;;
+      --text=*) text="${1#--text=}"; inline=1; shift ;;
+      --) shift; text="$*"; inline=1; break ;;
       *) usage ;;
     esac
   done
-  [ -n "$file" ] && [ -r "$file" ] || usage
+  if [ "$inline" = 1 ]; then
+    [ -z "$file" ] || squad_die "give the alert as one of --file or --text, not both"
+    [ -n "${text//[[:space:]]/}" ] || squad_die "the alert is empty: give its text"
+  else
+    [ -n "$file" ] && [ -r "$file" ] || usage
+  fi
   # A comment on a public repository is public: refuse unless the project says so.
   if [ "${SQUAD_ALERT_PUBLIC_REPOSITORY:-}" != "allow" ]; then
     local visibility
@@ -629,7 +639,11 @@ cmd_alert() {
   fi
   [ -n "$number" ] || number="$(squad_current_sprint_issue)"
   require_issue_number "$number"
-  gh issue comment "$number" --repo "$SQUAD_REPOSITORY" --body-file "$file"
+  if [ "$inline" = 1 ]; then
+    printf '%s\n' "$text" | gh issue comment "$number" --repo "$SQUAD_REPOSITORY" --body-file -
+  else
+    gh issue comment "$number" --repo "$SQUAD_REPOSITORY" --body-file "$file"
+  fi
 }
 
 cmd_quota_note() {

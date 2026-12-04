@@ -26,7 +26,7 @@ Start here:
   meeting start planning|retro   Compatibility alias for start
   meeting status pm              Inspect the Claude main PM record
   relay add|sent|seen|ack|list   Claude Code: the relay between the two PM sessions
-  alert --file FILE              Claude Code: post an alert on the sprint issue
+  alert --text='TEXT' | --file F Claude Code: post an alert on the sprint issue
   status                         Show unfinished work and effective policy (Claude Code: PM sessions too)
   ready                          Explain eligibility and owned blockers
   next [--fresh]                 Ordered continuation actions

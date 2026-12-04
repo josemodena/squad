@@ -63,7 +63,8 @@ in 2.1.295, which is why the Stop hook stays fail-open.
 **Two Project Manager conversations, end to end (Claude Code):**
 `bash tests/e2e/two-sessions.sh` needs zellij and a signed-in Claude Code, and
 refuses to start without them. It is never part of `tools/test.sh` or CI. It
-creates its own zellij session (`squad-e2e-<hex>`) and scratch project under
+creates its own zellij session (`e2e-squad-<hex>`), Claude Code sessions named
+`e2e-<hex>-work` and `e2e-<hex>-board`, and a scratch project under
 `SQUAD_E2E_DIR` (default `~/.cache/squad-e2e`), loads this checkout's plugin
 with `--plugin-dir`, runs Haiku (`E2E_MODEL` to change it) and spends about 30
 short turns. It checks `squad start` with `pm_sessions: two`, the relay with a
@@ -71,9 +72,19 @@ repeated id, a question passed to the work session, a closed management tab and
 a killed zellij session each restored by one conductor tick, the wake after a
 resume, the daily STATUS ask, `squad stop`, `status` and `doctor`, and a first
 run under a fresh HOME with no credentials copied (it stops at the sign-in
-screen). It answers the folder-trust dialog of its own scratch project and
-deletes its sessions, transcripts and folder at the end (`--keep` leaves them).
-How a check follows the role text depends on the model; read `results.json`.
+screen). It answers the folder-trust dialog of its own scratch project.
+Remote Control and push notifications are always off (`pm_remote_control: off`,
+`pm_push: off`), so a run registers nothing on the account and sends nothing
+to a phone; it reads `squad start --dry-run` first and refuses to launch if
+either session's command line or flag settings would carry either, or if the
+managed settings turn either on. On every exit (a failed check, Ctrl-C, TERM,
+HUP) it kills its zellij sessions and its Claude Code processes (the recorded
+pids, each only once its command line shows the run's own session name) and
+deletes its folder and transcripts; `--keep` keeps the files, never the
+sessions. The next run, and the script's exit trap, clean what an earlier run
+with the `e2e-` prefix left; `--sweep` only cleans.
+How a check follows the role text depends on the model; read the results JSON
+it prints at the end.
 `--only 3` (or `--only 2,6`) runs those checks alone, after the start they
 need; a requested check that is never reached fails the run.
 `E2E_DISABLE_PLUGINS` (comma-separated plugin ids) turns plugins off in the

@@ -59,4 +59,4 @@ If you cannot answer from what you know, the board or a fresh briefing, ask the 
 
 ## The phone alert
 
-On DECISION or WARNING, after writing the labelled message, call PushNotification once with one plain line. If it says not sent, errors or is absent, post the alert with `squad alert --file F` instead (a comment on the sprint issue: the one board write you may make unattended).
+On DECISION or WARNING, after writing the labelled message, call PushNotification once with one plain line. If it says not sent, errors or is absent, post the alert with `squad alert --text='TEXT'` instead (a comment on the sprint issue: the one board write you may make unattended). Give the text inline, in single quotes as for the relay; text that starts with `-` goes as `--text='-…'`.
