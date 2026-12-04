@@ -6,8 +6,8 @@
 # even when there is no settings file, so that a session never opens blind and
 # a missing reading is visible rather than silent. It never fails a session.
 #
-# Inside a multiplexer it also renames the current tab to the conductor's tab
-# name, which is how the conductor knows a session is alive. Naming the tab
+# Inside a multiplexer it also names this pane's own tab after the conductor's
+# tab, which is how the conductor knows a session is alive. Naming the tab
 # from here is deterministic; reading what a pane happens to be running is not.
 set -uo pipefail
 
@@ -56,30 +56,19 @@ if [ -z "$settings" ]; then
   exit 0
 fi
 
-# --- a role squad start launched --------------------------------------------
+# --- a role squad start launched, a role started by hand, and the tab -------
 
 # pm_sessions.py prints the role line only for the exact launch and session it
-# recorded; a session that merely inherited the variables gets nothing. A
-# launched role's tab already has its name, so it is never renamed here.
-if [ -n "${SQUAD_PM_ROLE:-}" ]; then
-  role_line="$(printf '%s' "$hook_input" | python3 "$SCRIPTS/pm_sessions.py" _hook 2>/dev/null || true)"
+# recorded; a session that merely inherited the variables gets nothing, and a
+# launched role's tab already has its name, so it is never renamed. Without a
+# launched role, inside zellij: with pm_sessions two, a session in a role's
+# tab gets that role's text; with one, the pane's own tab (by its id, never
+# the focused tab) is named conductor_tab, which is how the conductor knows a
+# session is alive. Any failure is ignored: session-end.sh gives the tab its
+# default name back.
+if [ -n "${SQUAD_PM_ROLE:-}" ] || { [ -n "${ZELLIJ:-}" ] && command -v zellij >/dev/null 2>&1; }; then
+  role_line="$(printf '%s' "$hook_input" | SQUAD_SETTINGS="$settings" timeout 20 python3 "$SCRIPTS/pm_sessions.py" _hook 2>/dev/null || true)"
   [ -z "$role_line" ] || printf '%s\n\n' "$role_line"
-fi
-
-# --- the tab --------------------------------------------------------------
-
-# Only inside a multiplexer, and only when the settings say what the tab is
-# called. Any failure is ignored: a tab that cannot be renamed is a worse
-# session, not a broken one. session-end.sh resets the tab to zellij's
-# default name.
-if [ -z "${SQUAD_PM_ROLE:-}" ] && [ -n "${ZELLIJ:-}" ] && command -v zellij >/dev/null 2>&1; then
-  tab="$(SQUAD_SETTINGS="$settings" bash -c \
-    '. "$1/lib/settings.sh"; squad_load_settings; printf "%s\n" "$SQUAD_CONDUCTOR_TAB"' \
-    _ "$SCRIPTS" 2>/dev/null || true)"
-  if [ -n "$tab" ]; then
-    zellij action rename-tab "$tab" >/dev/null 2>&1 || true
-    printf 'tab: %s\n\n' "$tab"
-  fi
 fi
 
 # --- the board ------------------------------------------------------------

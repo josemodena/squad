@@ -1,5 +1,5 @@
 {
-  "description": "Squad session context, handover summaries, worktree reminders, the activity record the conductor reads to wake an idle session, and board chat for the main PM. Native subagent notifications drive normal coordination; durable runtime records support recovery.",
+  "description": "Squad session context, handover summaries, worktree reminders, the activity record the conductor reads to wake an idle session,, board chat for the main PM, and the relay and clocks of the two Project Manager sessions. Native subagent notifications drive normal coordination; durable runtime records support recovery.",
   "hooks": {
     "SessionStart": [
       {
@@ -92,6 +92,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pm-hook.sh stop",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [
@@ -111,6 +120,15 @@
             "type": "command",
             "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/board-prompt.sh",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pm-hook.sh prompt",
+            "timeout": 10
           }
         ]
       }

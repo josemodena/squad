@@ -22,6 +22,8 @@ The relay holds every message before it is sent (`{{relay}}`):
 
 Merges, retries and progress never travel as messages. Keep one briefing file, `{{briefing}}`, overwritten, under 60 lines: line 1 is `as of <YYYY-MM-DD HH:MM> UTC`, then goal, state, next, open asks, budget. Update it at each merge and each status.
 
+Your end-of-turn hook asks for what is due: a resend of items the management session has not acked after 30 minutes, an answer to an open question, today's STATUS after the status time, and a briefing over two hours old. Do what it asks, then end the turn. `squad relay add --kind status` records that today's STATUS went.
+
 ## Planning and retrospectives
 
 While `{{meeting_open}}` exists, {{decider}} is in a planning or retrospective conversation in the management session. Carry on with agreed work, change nothing about sprint scope, and do not move pieces into or out of This sprint.

@@ -32,8 +32,9 @@ It never needs secrets in this file.
 | `board_status_time` | Claude Code, board chat: local time after which the end-of-day STATUS is asked on working days with activity; default `17:30`; `off` disables it |
 | `board_quiet_days` | Claude Code, board chat: working days with activity and nothing shown before a one-line on-track STATUS is asked; default `2` |
 | `board_log_days` | Claude Code, board chat: days of work log kept; older day files are removed at session start and by `housekeeping.sh`; default `30`; a value that is not a whole number from 1 removes nothing |
-| `pm_sessions` | Claude Code: `one` (default) opens the Project Manager alone in `conductor_tab`, through the same launcher as `two`; `two` opens a work session in `conductor_tab` and a management session, the one the Decider talks to, in `management_tab`. `two` is not usable yet: its sessions are told to use `squad relay` and `squad alert`, which arrive in the next part. Each role keeps a record in `<runtime>/pm/`; see [the launcher](#the-project-manager-launcher). Ignored for Codex |
+| `pm_sessions` | Claude Code: `one` (default) opens the Project Manager alone in `conductor_tab`, through the same launcher as `two`; `two` opens a work session in `conductor_tab` and a management session, the one the Decider talks to, in `management_tab`. `two` is not the default yet: the conductor changes it needs follow. Each role keeps a record in `<runtime>/pm/`; see [the launcher](#the-project-manager-launcher). Ignored for Codex |
 | `management_tab` | Claude Code, `pm_sessions: two`: the management session's tab; default `board` |
+| `status_time`, `quiet_days` | Claude Code, `pm_sessions: two`: the work session's end-of-turn hook asks for today's STATUS on working days (Monday to Friday, local time) after `status_time`, once a day, unless one was added to the relay; and for a one-line STATUS when nothing for the Decider went to the relay for `quiet_days` working days. Defaults `17:30` and `2`; `board_status_time` and `board_quiet_days` are read when these are unset |
 | `management_name`, `work_name` | Claude Code: the names the two sessions answer to; defaults `<folder>-<hash4>-board` and `<folder>-<hash4>-work`, where the folder name is cut to 30 characters of `[A-Za-z0-9_-]` and `hash4` is the first four hex characters of the SHA-256 of the project's absolute path |
 | `management_permission_mode` | Claude Code: the management session's `--permission-mode`; default `default`. Its own settings file allows exactly what an unattended turn needs |
 | `work_permission_mode` | Claude Code: the work (or single) session's `--permission-mode`; default unset, your own default mode. `bypassPermissions` needs the bypass prompt accepted once: `squad start` says how |
@@ -179,6 +180,32 @@ never because a tab has its name; its tab is looked up by `tab_id`.
   session; from another zellij session it says how to detach first.
 - `squad start` releases a conductor hold that `squad stop` set and prints any other
   hold still in force.
+
+### Hooks and the relay
+
+- SessionStart (start, resume, clear, compaction) prints one line for a launched
+  role: its role and name, the other session's name, the briefing path, the relay
+  items not yet acked that are addressed to it and, for management, its questions
+  still unanswered with their age. Only the exact launch and session id the record
+  holds get it; a session that inherited the variables is an ordinary session.
+- A session started by hand with `pm_sessions: two` in a role's tab (interactive
+  only) gets the whole role text and a line saying it was started by hand: messages
+  may be held and dropped, Remote Control is off, run `squad start`. With two
+  sessions nothing renames a tab. With `one`, a session still names its tab
+  `conductor_tab`, but only its own tab, by id, never the focused one; session end
+  resets that tab the same way.
+- The management session's prompts carry the relay items waiting for it and its
+  open questions, until acked.
+- The work session's turn end is blocked once, never while it is already
+  continuing for a Stop hook, with every ask that is due: resend items for
+  management not acked 30 minutes after the last send or ask, at most twice per
+  item; answer each new question from management, once; today's STATUS or the
+  quiet-days line; and a briefing whose `as of` line is missing or over two hours
+  old, at most once per two hours.
+- `squad relay add --kind status` writes `status-sent-<local date>`; the hook
+  writes `status-asked-<local date>` before it asks, and `briefing-asked`. Fields
+  the hook adds to a relay item: `resend_asks`, `resend_asked_at`,
+  `question_asked_at`.
 
 The files beside the records, for the slices that follow: `management.md` and
 `work.md` (the rendered role texts, passed with `--append-system-prompt-file`),

@@ -803,7 +803,7 @@ class SessionHooks(Fixture):
         (self.bin / 'gh').write_text('#!/bin/sh\nexit 1\n')
         (self.bin / 'gh').chmod(0o755)
         env = {k: v for k, v in os.environ.items()}
-        env.update(ZELLIJ='0', ZELLIJ_SESSION_NAME='claude', SQUAD_SETTINGS=str(self.settings_file),
+        env.update(ZELLIJ='0', ZELLIJ_SESSION_NAME='claude', ZELLIJ_PANE_ID='0', SQUAD_SETTINGS=str(self.settings_file),
                    CLAUDE_PLUGIN_ROOT=str(PLUGIN), PYTHONDONTWRITEBYTECODE='1')
         if role:
             env.update(SQUAD_PM_ROLE=role, SQUAD_PM_LAUNCH='some-launch')
@@ -818,7 +818,8 @@ class SessionHooks(Fixture):
         self.assertFalse(any('rename-tab' in c for c in self.calls()))
         self.run_hook('session-end.sh', 'single')
         self.assertFalse(any('undo-rename-tab' in c for c in self.calls()))
-        # A session that is no role still names its tab, as before.
+        # A session that is no role still names its own tab with one session, as before.
+        self.write_settings()
         self.run_hook('session-start.sh', None)
         self.assertTrue(any('rename-tab' in c for c in self.calls()))
         self.run_hook('session-end.sh', None)

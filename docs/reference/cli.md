@@ -19,6 +19,9 @@ its location does not identify the harness.
 | `squad start [planning\|retro\|delivery] [--dry-run]` | Open/focus the correctly configured main PM in Zellij |
 | `squad start ... --background` | Claude Code: open what is missing without focusing a tab or attaching (for the conductor and automatic restores) |
 | `squad start ... --repair` | Claude Code: close extra tabs of a role by id when the start was refused as ambiguous |
+| `squad relay add --to management\|work --kind K --file F` | Claude Code, two sessions: write a message to the relay before sending it; prints its id |
+| `squad relay sent ID --result delivered\|failed`, `squad relay ack ID`, `squad relay list [--to R] [--unacked] [--json]` | Claude Code: record a send, acknowledge after acting (a second ack is a duplicate and writes nothing), list items |
+| `squad alert --file F [--issue N]` | Claude Code: post the alert text as a comment on the running sprint issue (the management session's fallback when a push is not sent) |
 | `squad board-chat on\|off\|status` | Claude Code: switch board chat for the main PM, or show its setting and work log |
 | `squad log [--since 2h] [--shown] [--day YYYY-MM-DD]` | Claude Code: print the board chat work log as plain text; today by default |
 | `squad --help`, `squad --version` | Help/version without settings or authentication |
