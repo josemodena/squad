@@ -57,8 +57,13 @@ def activity(config, record):
 # --- the conductor --------------------------------------------------------------
 
 
-def restore_management(config, at, dry_run):
-    """Reopen a lost management session, resumed and with no prompt, so it costs no turn."""
+def restore_management(config, at, dry_run, session=None):
+    """Reopen a lost management session, resumed and with no prompt, so it costs no turn.
+
+    It opens in the zellij session the work runs in: with no conductor_session
+    in the file, the timer's environment names none, and the default would
+    put the two sessions apart.
+    """
     record = pm.load(pm.pm_dir(config), 'management')
     if pm.live(record):
         return ''
@@ -71,7 +76,8 @@ def restore_management(config, at, dry_run):
     if dry_run:
         return 'would reopen the management session in the background, resumed'
     try:
-        pm.start(config, role='management', background=True)
+        pm.start(dict(config, meeting_zellij_session=session) if session else config,
+                 role='management', background=True)
     except (ValueError, OSError, KeyError) as error:
         return 'the management session could not be reopened: %s' % error
     return 'management session reopened in tab %s, resumed with no prompt' % pm.tab_for(config, 'management')
@@ -81,18 +87,25 @@ def conductor_check(config, dry_run=False):
     """(mode, state, session, tab, note). With two sessions, liveness is the work record's process."""
     at = time.time()
     if pm.mode(config) == 'one':
+        # Only a live record names the session: a stale one from a squad start
+        # elsewhere would send the tick to look for a tab that is not there, and
+        # a second Project Manager could start beside one started by hand.
         single = pm.load(pm.pm_dir(config), 'single')
-        return 'one', '', (single.get('zellij_session') if isinstance(single, dict) else '') or '', '', ''
+        return 'one', '', (single.get('zellij_session') if pm.live(single) else '') or '', '', ''
     hold = wake.hold_in_force(config, at)
     if hold:
         return 'two', 'skip', '', '', 'hold: %s' % wake.describe_hold(hold)
     work = pm.load(pm.pm_dir(config), 'work')
     if pm.live(work):
-        return 'two', 'alive', work['zellij_session'], work['tab'], restore_management(config, at, dry_run)
+        return 'two', 'alive', work['zellij_session'], work['tab'], restore_management(
+            config, at, dry_run, work.get('zellij_session'))
     if starting(work, at):
         return 'two', 'skip', '', '', 'the work session was opened %ds ago and is still starting' % (
             at - float(work.get('started_at') or 0))
-    return 'two', 'start', '', '', ''
+    # The dead records name the session to start in, so SQUAD_MEETING_ZELLIJ_SESSION carries it.
+    management = pm.load(pm.pm_dir(config), 'management')
+    session = next((r.get('zellij_session') for r in (work, management) if isinstance(r, dict) and r.get('zellij_session')), '')
+    return 'two', 'start', session, '', ''
 
 
 # --- squad stop -----------------------------------------------------------------
@@ -134,12 +147,24 @@ def stop(config, force=False):
     print(set_hold(config, at))
     found = [(role, record) for role, record in records(config) if isinstance(record, dict)]
     work = [record for role, record in found if role in ('work', 'single')]
-    busy = [line for record in work for line in running(config, record, at)]
-    if busy and not force:
+    busy = [] if force else [line for record in work for line in running(config, record, at)]
+    # A turn in management is the Decider's own (from the phone, say), so even
+    # --force does not cut it. Without an activity record nothing can be told,
+    # and a management session is not held open for that.
+    management = next((record for role, record in found if role == 'management'), None)
+    seen = activity(config, management) if pm.live(management) else None
+    turn = wake.busy_reason(seen, at) if seen else ''
+    if turn:
+        busy.append('the management session: %s' % turn)
+    if busy:
         print('Not stopped, because closing the tabs now would cut this short:')
         for line in busy:
             print('  ' + line)
-        print('Run squad stop again when it has finished, or squad stop --force to close them anyway.')
+        print('The conductor stays held until squad start, and its scheduled wake-ups are cancelled.')
+        print('Run squad stop again when it has finished%s.' % (
+            '' if turn else ', or squad stop --force to close them anyway'))
+        if turn:
+            print('--force does not close a management session in a turn: let the turn end, or press Esc in its tab.')
         return 1
     closed = []
     for role, record in found:
@@ -186,7 +211,11 @@ def status_lines(config):
 
 
 def inbound_refused(config):
-    """The settings file whose crossSessionInbound refuse beats the launcher's --settings, or None."""
+    """A settings file whose crossSessionInbound refuse beats the launcher's --settings, or None.
+
+    Every file is read: a refuse in any of them wins, so a local accept does
+    not hide a project or managed refuse.
+    """
     project = Path(pm.project_of(config))
     for path in (Path('/etc/claude-code/managed-settings.json'), project / '.claude/settings.local.json',
                  project / '.claude/settings.json'):
@@ -194,8 +223,8 @@ def inbound_refused(config):
             value = json.loads(path.read_text()).get('crossSessionInbound')
         except (OSError, ValueError, AttributeError):
             continue
-        if value is not None:
-            return path if value == 'refuse' else None
+        if value == 'refuse':
+            return path
     return None
 
 

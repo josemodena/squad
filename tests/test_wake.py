@@ -1450,17 +1450,17 @@ class BackgroundTasksHaveALimit(Fixture):
         self.hook('Stop', at=self.now - minutes_ago * 60, background_tasks=[{'id': 'b1', 'type': 'agent'}],
                   session_crons=[])
 
-    def test_the_default_limit_is_two_hours_and_is_stated(self):
-        self.pending(minutes_ago=109)
+    def test_the_default_limit_is_45_minutes_and_is_stated(self):
+        self.pending(minutes_ago=40)
         out = self.tick()
-        self.assertIn('still due to report back; they count for up to 2h00m without any activity', out)
+        self.assertIn('still due to report back; they count for up to 45m without any activity', out)
         self.assertEqual(self.typed(), [])
 
     def test_past_the_limit_the_session_is_woken_and_the_log_says_why(self):
-        self.pending(minutes_ago=121)
+        self.pending(minutes_ago=46)
         out = self.tick()
-        self.assertTrue(out.startswith('wake\twake 1 of 4: idle 2h01m; 1 background task(s)'), out)
-        self.assertIn('nothing has happened for longer than the 2h00m limit', out)
+        self.assertTrue(out.startswith('wake\twake 1 of 4: idle 46m; 1 background task(s)'), out)
+        self.assertIn('nothing has happened for longer than the 45m limit', out)
 
     def test_the_limit_is_a_setting(self):
         self.write_settings('conductor_background_grace_minutes: 30\n')
@@ -1524,6 +1524,35 @@ class TheManagementSessionIsNeverWoken(Fixture):
         self.role_hook('StopFailure', self.now, error='rate_limit', last_assistant_message='API Error: Rate limit reached')
         self.assertEqual([c for c in self.systemd() if c[0] == 'systemd-run'], [])
         self.assertFalse((self.record().get('scheduled') or {}).get('at'))
+
+
+class AResumedSessionMovesItsRecord(Fixture):
+    """--resume keeps the session id, so a SessionStart for a known id refreshes where it now runs."""
+
+    def test_a_second_session_start_in_a_new_pane_moves_the_record(self):
+        self.role_record = TheManagementSessionIsNeverWoken.role_record.__get__(self)
+        self.role_record('work')
+        start = self.now - 3600
+        hook = lambda event, at, pane, **f: self.run_wake('hook', stdin=json.dumps(
+            {'session_id': 's1', 'hook_event_name': event, 'transcript_path': str(self.transcript), **f}),
+            at=at, SQUAD_PM_ROLE='work', SQUAD_PM_LAUNCH='launch-1', ZELLIJ_SESSION_NAME='other', ZELLIJ_PANE_ID=pane)
+        hook('SessionStart', start, '1', source='startup')
+        self.assertEqual(self.record()['role'], 'work')
+        first = dict(self.record())
+        hook('SessionStart', start + 600, '9', source='resume')
+        record = self.record()
+        self.assertEqual((record['zellij_session'], record['zellij_pane']), ('other', '9'))
+        self.assertEqual(record['role'], 'work')
+        self.assertEqual(record['harness_pid'], first['harness_pid'])
+        config = {'scratch_root': str(self.scratch)}
+        self.assertEqual(wake.select_record(config, 'other', {'9'})[0]['session_id'], 's1')
+        self.assertIsNone(wake.select_record(config, 'other', {'1'})[0])
+
+    def test_a_later_event_without_zellij_keeps_the_pane(self):
+        self.hook('SessionStart', self.now - 600, source='startup')
+        self.run_wake('hook', stdin=json.dumps({'session_id': 's1', 'hook_event_name': 'SessionStart', 'source': 'resume'}),
+                      at=self.now - 300, ZELLIJ_SESSION_NAME='', ZELLIJ_PANE_ID='')
+        self.assertEqual((self.record()['zellij_session'], self.record()['zellij_pane']), ('sample', '3'))
 
 
 if __name__ == '__main__':

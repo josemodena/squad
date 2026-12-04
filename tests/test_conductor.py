@@ -27,7 +27,8 @@ if sys.argv[1:] == ['list-sessions', '--short']:
     print('\n'.join(names) if names else 'No active zellij sessions found.')
     sys.exit(0 if names else 1)
 '''
-SID = {'work': '22222222-2222-4222-8222-222222222222', 'management': '11111111-1111-4111-8111-111111111111'}
+SID = {'work': '22222222-2222-4222-8222-222222222222', 'management': '11111111-1111-4111-8111-111111111111',
+       'single': '33333333-3333-4333-8333-333333333333'}
 
 
 class Conductor(unittest.TestCase):
@@ -157,6 +158,46 @@ class Conductor(unittest.TestCase):
                 self.assertTrue(self.new_tabs())
                 # The client is returned to its tab: nothing focuses the new one.
                 self.assertEqual([c for c in self.calls() if c[3:4] == ['go-to-tab-name']][-1][-1], 'Tab #1')
+
+    def no_conductor_session(self):
+        self.settings.write_text(self.settings.read_text().replace('conductor_session: claude\n', ''))
+
+    def test_restore_goes_to_the_work_records_session(self):
+        # squad start inside the Decider's own zellij session, with no conductor_session set.
+        self.no_conductor_session()
+        self.zellij({'other': {'tabs': [{'id': 5, 'name': 'lead', 'pane': 105}], 'clients': [{'id': 1, 'pane': 105}]}})
+        self.role('work', live=True, tab_id=5, zellij_session='other')
+        self.role('management', live=False, tab_id=6, zellij_session='other')
+        out = self.run_conductor()
+        self.assertIn('management session reopened', out)
+        self.assertEqual(list(self.zellij()['sessions']), ['other'])
+        self.assertEqual(sorted(t['name'] for t in self.zellij()['sessions']['other']['tabs']), ['board', 'lead'])
+        self.assertEqual(json.loads((self.pm / 'management.json').read_text())['zellij_session'], 'other')
+
+    def test_dead_work_is_started_in_its_records_session(self):
+        self.no_conductor_session()
+        self.zellij({'other': {'exited': True, 'clients': [],
+                               'tabs': [{'id': 5, 'name': 'lead', 'pane': 105}, {'id': 6, 'name': 'board', 'pane': 106}]}})
+        self.role('work', live=False, tab_id=5, zellij_session='other')
+        self.role('management', live=False, tab_id=6, zellij_session='other')
+        out = self.run_conductor()
+        self.assertIn('started', out)
+        self.assertEqual(list(self.zellij()['sessions']), ['other'])
+        self.assertEqual(sorted(t['name'] for t in self.zellij()['sessions']['other']['tabs']), ['board', 'lead'])
+        for role in ('work', 'management'):
+            self.assertEqual(json.loads((self.pm / (role + '.json')).read_text())['zellij_session'], 'other', role)
+
+    def test_one_mode_ignores_a_stale_records_session(self):
+        # A single record left from a squad start in session X, and a PM later started by hand
+        # in the default session: the tick must not look in X and start a second one there.
+        self.settings.write_text(self.settings.read_text().replace('pm_sessions: two', 'pm_sessions: one')
+                                 .replace('conductor_session: claude\n', ''))
+        self.zellij({'claude': {'tabs': [{'id': 5, 'name': 'lead', 'pane': 105}], 'clients': []}})
+        self.role('single', live=False, tab_id=5, zellij_session='X', tab='lead')
+        out = self.run_conductor()
+        self.assertEqual(list(self.zellij()['sessions']), ['claude'], out)
+        self.assertEqual(self.new_tabs(), [], out)
+        self.assertNotIn("session 'X'", out)
 
     def test_young_launch_is_left_to_finish(self):
         self.role('work', live=False, tab_id=5, status='launching', pid=None, started_at=__import__('time').time())

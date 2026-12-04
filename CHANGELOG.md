@@ -63,6 +63,23 @@ Claude Code, the conductor and the CLI for the two conversations:
 - New `squad stop [--force]`; `squad status` adds one line per role; `squad doctor`
   checks the Claude Code version floor, zellij, bypass acceptance and, with two
   sessions, inbound messages, names, records and hand-started conversations.
+- With no `conductor_session` in the settings file, the conductor restores and
+  starts the Project Manager in the zellij session its records name, not in the
+  default `claude` session. With `pm_sessions: one`, a record's session counts
+  only while its process runs, so a stale record cannot lead a tick to start a
+  second Project Manager beside one started by hand.
+- A resumed session keeps its session id, so its `SessionStart` now updates the
+  activity record's zellij session, pane and process. Before, the conductor kept
+  looking in the old pane and could not wake a session after a restore.
+- `squad stop` does not cut a turn running in the management session, even with
+  `--force`, and a refused stop says that the conductor stays held until
+  `squad start`. Doctor flags a `crossSessionInbound: refuse` in any settings
+  file, even when another file sets `accept`.
+- The default `conductor_background_grace_minutes` is now 45, down from 120. Any
+  hook activity already restarts the grace, so a background agent that works
+  keeps it open; only a hung agent or a silent background shell holds the wake,
+  and before it held it for two hours. A wake that lands while a long shell still
+  runs costs one short turn.
 
 ## 0.9.1 — 2026-12-04
 

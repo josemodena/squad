@@ -43,7 +43,7 @@ Environment, for tests:
   SQUAD_CONDUCTOR_STALE_TURN     seconds of silence after which a running turn
                                  is presumed interrupted (5400)
   SQUAD_CONDUCTOR_PENDING_GRACE  seconds background tasks are waited for, over
-                                 conductor_background_grace_minutes (120)
+                                 conductor_background_grace_minutes (45)
   SQUAD_USAGE_FILE               the status-line usage reading
   SQUAD_HARNESS_COMM             the harness's process name (claude)
   SQUAD_CONDUCTOR_ALERT_TIMEOUT  seconds the alert command may take; it can
@@ -1016,6 +1016,16 @@ def cmd_hook(_args):
                       'zellij_session': os.environ.get('ZELLIJ_SESSION_NAME', ''),
                       'zellij_pane': os.environ.get('ZELLIJ_PANE_ID', ''),
                       'harness_pid': pid, 'harness_started': started}
+        elif event.get('hook_event_name') == 'SessionStart':
+            # --resume keeps the session id, so a resumed session runs in a new
+            # pane under a new process. Without this the conductor looks for it
+            # in the old pane and never wakes it. The role stays as recorded.
+            if os.environ.get('ZELLIJ_PANE_ID'):
+                record['zellij_session'] = os.environ.get('ZELLIJ_SESSION_NAME', '')
+                record['zellij_pane'] = os.environ['ZELLIJ_PANE_ID']
+            pid, started = harness_process()
+            if pid:
+                record['harness_pid'], record['harness_started'] = pid, started
         if 'role' not in record:
             record['role'] = pm_role(config, session_id)
         apply_event(record, event, at)
@@ -1658,13 +1668,13 @@ def current_wakes(config, record):
     return wakes
 
 
-DEFAULT_BACKGROUND_GRACE_MINUTES = 120
+DEFAULT_BACKGROUND_GRACE_MINUTES = 45
 
 
 def background_grace(config):
     """Seconds that background tasks or wake-ups still due keep an idle
     session counted as alive with no activity at all: the setting
-    conductor_background_grace_minutes (120 by default), or, for tests,
+    conductor_background_grace_minutes (45 by default), or, for tests,
     SQUAD_CONDUCTOR_PENDING_GRACE in seconds. Past it the session is woken
     as any idle one is: an agent that stopped without reporting back must
     not hold the wake for ever."""

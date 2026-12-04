@@ -277,6 +277,45 @@ class TheProjectManagerSessions(unittest.TestCase):
         [line], _ = self.doctor_lines('bypass')
         self.assertTrue(line.startswith('OK'), line)
 
+    def test_stop_refuses_when_the_work_session_has_no_activity_record(self):
+        self.role('work', True, 5)
+        self.role('management', True, 6)
+        result = self.squad('stop')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('the work session has no activity record', result.stdout)
+        self.assertEqual(self.tabs(), ['Tab #1', 'lead', 'board'])
+
+    def test_a_refused_stop_says_the_conductor_stays_held(self):
+        self.role('work', True, 5)
+        self.activity('w-1', 105, pending_background=1)
+        result = self.squad('stop')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('The conductor stays held until squad start', result.stdout)
+
+    def test_force_does_not_cut_a_turn_running_in_management(self):
+        self.role('work', True, 5)
+        self.role('management', True, 6)
+        self.activity('w-1', 105, pending_background=1)
+        at = __import__('time').time()
+        self.activity('m-1', 106, last_prompt_at=at - 30, last_stop_at=at - 600, last_activity_at=at - 30)
+        for args in (('stop',), ('stop', '--force')):
+            with self.subTest(args=args):
+                result = self.squad(*args)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('the management session: a turn is running', result.stdout)
+                self.assertEqual(self.tabs(), ['Tab #1', 'lead', 'board'])
+        self.activity('m-1', 106, last_prompt_at=at - 900, last_stop_at=at - 600)
+        result = self.squad('stop', '--force')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.tabs(), ['Tab #1'])
+
+    def test_doctor_flags_a_project_refuse_behind_a_local_accept(self):
+        (self.project / '.claude/settings.local.json').write_text(json.dumps({'crossSessionInbound': 'accept'}))
+        (self.project / '.claude/settings.json').write_text(json.dumps({'crossSessionInbound': 'refuse'}))
+        [line], result = self.doctor_lines('messages between the two sessions')
+        self.assertTrue(line.startswith('FAIL'), line)
+        self.assertIn('.claude/settings.json', line)
+
     def test_stop_is_claude_code_only(self):
         result = subprocess.run([str(ROOT / 'bin/squad'), '--harness', 'codex', 'stop'], cwd=self.project,
                                 capture_output=True, text=True)

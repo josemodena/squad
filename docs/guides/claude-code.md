@@ -128,7 +128,7 @@ decides between a skip and a wake. It wakes only when all of these hold: no
 one-shot is pending and no known reset is still ahead; no hold is in force;
 the session's record shows no turn running and no dialog waiting; no
 background task is still due to report back (for at most
-`conductor_background_grace_minutes`, 120 by default, without any activity:
+`conductor_background_grace_minutes`, 45 by default, without any activity:
 an agent that stopped without reporting back does not hold the wake for ever,
 and the log line says so); the session has been idle for
 the first step of `conductor_wake_after_minutes` (15 minutes by default); at
@@ -336,7 +336,7 @@ with `scheduled wake at <time>, source <which>`, `wake` with `wake n of N` or
 | `conductor_wake_after_reset_minutes` | `2` | How long after a usage-limit reset the one-shot fires |
 | `conductor_wake_limit_repeats` | `3` | Scheduled wakes in a row that may meet the limit again before the tick takes over |
 | `conductor_wake_message` | the text above | One line that replaces the text after the fixed first sentence |
-| `conductor_background_grace_minutes` | `120` | How long background tasks or wake-ups still due keep an idle session from being woken, with no activity at all |
+| `conductor_background_grace_minutes` | `45` | How long background tasks or wake-ups still due keep an idle session from being woken, with no activity at all |
 | `conductor_alert_command` | none | Command run once, with the alert text as its last argument, when a due wake is refused at more than two checks in a row, for at most 30 seconds; for example the tracker comment above. `bash <plugin>/scripts/push-alert.sh` also fits, but its delivery is unproven |
 | `conductor_session`, `conductor_tab` | `claude`, the Chief of Staff's name as a slug | The zellij session and tab the conductor watches |
 
