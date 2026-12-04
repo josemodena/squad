@@ -346,7 +346,7 @@ class WorkClock(Hooks):
         self.assertIn(warning, second)
         self.assertNotIn('squad alert', second)
         alert = self.stop(FRI_12 + 93 * 60)
-        self.assertIn('squad alert --file', alert)
+        self.assertIn("squad alert --text='TEXT'", alert)
         self.assertIn(warning, alert)
         self.assertIn('FOR DECIDER: WARNING', alert)
         self.assertNotIn(done, alert)

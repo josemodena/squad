@@ -164,7 +164,7 @@ class TheProjectManagerSessions(unittest.TestCase):
                   'tab': 'board' if role == 'management' else 'lead', 'tab_id': tab_id, 'zellij_session': 'claude',
                   'project': str(self.project), 'status': 'running', 'started_at': 1.0, 'hook_seen_at': 2.0,
                   'pid': os.getpid() if live else DEAD_PID, 'pid_started': own_start() if live else '1',
-                  'remote_control': role == 'management'}
+                  'remote_control': role == 'management', 'push': role == 'management'}
         record.update(values)
         (self.pm / (role + '.json')).write_text(json.dumps(record))
 
@@ -277,10 +277,37 @@ class TheProjectManagerSessions(unittest.TestCase):
         work = next(line for line in lines if line.startswith('work:'))
         management = next(line for line in lines if line.startswith('management:'))
         for text in ('tab lead', 'name demo-work', 'live', 'idle', 'last turn 1970-01-01 00:02 UTC',
-                     'relay nothing unacked', 'Remote Control off'):
+                     'relay nothing unacked', 'Remote Control off', 'push off'):
             self.assertIn(text, work)
-        for text in ('tab board', 'dead', 'Remote Control on'):
+        for text in ('tab board', 'dead', 'Remote Control on', 'push on'):
             self.assertIn(text, management)
+
+    def test_status_shows_remote_control_and_push_off(self):
+        self.role('management', True, 6, remote_control=False, push=False)
+        management = next(line for line in self.squad('status').stderr.splitlines() if line.startswith('management:'))
+        self.assertIn('Remote Control off, push off', management)
+
+    def test_doctor_shows_remote_control_and_push(self):
+        [remote], _ = self.doctor_lines('Remote Control')
+        [push], _ = self.doctor_lines('push notifications')
+        self.assertTrue(remote.startswith('NOTE') and 'on for the management session (pm_remote_control: on)' in remote, remote)
+        self.assertTrue(push.startswith('NOTE') and 'pm_push: on' in push, push)
+        self.settings('two', 'pm_remote_control: off\npm_push: off\n')
+        [remote], _ = self.doctor_lines('Remote Control')
+        [push], _ = self.doctor_lines('push notifications')
+        self.assertTrue(remote.startswith('OK') and 'off for every launched session (pm_remote_control: off)' in remote, remote)
+        self.assertTrue(push.startswith('OK') and 'pm_push: off' in push, push)
+        self.settings('two', 'pm_push: perhaps\n')
+        [push], result = self.doctor_lines('pm_push')
+        self.assertTrue(push.startswith('FAIL') and 'on or off, not perhaps' in push, push)
+        self.assertNotIn('Traceback', result.stderr)
+
+    def test_doctor_with_one_session_says_the_users_own_startup_setting_still_applies(self):
+        self.settings('one', 'pm_remote_control: on\npm_push: on\n')
+        [remote], _ = self.doctor_lines('Remote Control')
+        self.assertTrue(remote.startswith('NOTE'), remote)
+        self.assertIn('your own Claude Code startup setting still applies to that session', remote)
+        self.assertNotIn('no session is launched', remote)
 
     def test_status_lists_the_unacked_relay_items(self):
         self.role('work', True, 5)

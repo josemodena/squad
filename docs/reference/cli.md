@@ -21,7 +21,7 @@ its location does not identify the harness.
 | `squad start ... --repair` | Claude Code: close extra tabs of a role by id when the start was refused as ambiguous |
 | `squad relay add --to management\|work --kind K --file F` (or `--text='TEXT'`, or `-- TEXT`) | Claude Code, two sessions: write a message to the relay before sending it; prints its id. `--text` needs no file, so the management session adds an item without a permission prompt. An empty text is refused |
 | `squad relay sent ID --result delivered\|failed`, `squad relay seen ID` (before acting: `new`, exit 0, the first time; `seen`, exit 3, for a repeat), `squad relay ack ID`, `squad relay list [--to R] [--unacked] [--json]` | Claude Code: record a send, acknowledge after acting (for an item to the management session the line tells it to end the turn with `·` alone; a second ack is a duplicate and writes nothing), list items |
-| `squad alert --file F [--issue N]` | Claude Code: post the alert text as a comment on the running sprint issue (the management session's fallback when a push is not sent); refuses a public repository unless `alert_public_repository: allow` |
+| `squad alert --text='TEXT' \| --file F [--issue N]` | Claude Code: post the alert text (inline, so no file is written, or from a file; `--text=` or `--` for text that starts with `-`; empty text is refused) as a comment on the running sprint issue (the management session's fallback when a push is not sent); refuses a public repository unless `alert_public_repository: allow` |
 | `squad stop [--force]` | Claude Code: set the conductor hold, then close the Project Manager tabs by id; refused while the work session runs a turn, has a background agent due or has no activity record, unless `--force`; refused even with `--force` while the management session runs a turn. A refused stop keeps the hold until `squad start`. The conversations stay resumable; `squad start` resumes them and releases that hold |
 | `squad --help`, `squad --version` | Help/version without settings or authentication |
 | `squad --harness codex doctor` | Read-only prerequisite checks; no agent calls |
@@ -31,7 +31,7 @@ its location does not identify the harness.
 | `squad init apply` | Create missing tracking/configured template resources |
 | `squad init create-board "TITLE"` | Create a GitHub Project using configured ownership |
 | `squad board [--fresh]` | Human-readable board with reported cache age |
-| `squad status` / `squad recover` | JSON recovery summary and effective policy; Claude Code `status` also prints, on stderr, one line per Project Manager role: tab, name, live or dead, idle or busy, last turn, unacked relay items, Remote Control |
+| `squad status` / `squad recover` | JSON recovery summary and effective policy; Claude Code `status` also prints, on stderr, one line per Project Manager role: tab, name, live or dead, idle or busy, last turn, unacked relay items, Remote Control on or off, push on or off |
 | `squad ready [--fresh]`, `squad next [--fresh]` | Shared board reads; current local ownership and quota checks |
 | `squad fields ISSUE --file FILE` | One backed-up, verified group of field changes |
 | `squad api-status` | Local request counters, budgets and cooldowns |

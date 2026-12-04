@@ -2,8 +2,20 @@
 """Driver for tests/e2e/two-sessions.sh: pm_sessions two with real zellij and Claude Code.
 
 Opt-in only (see the shell entry). Everything runs in a zellij session named
-squad-e2e-<hex> and a scratch project under SQUAD_E2E_DIR; nothing else is
-typed into, renamed or closed. The sessions load this checkout's plugin
+e2e-squad-<hex> and a scratch project under SQUAD_E2E_DIR, with Claude Code
+sessions named e2e-<hex>-work and e2e-<hex>-board; nothing else is typed into,
+renamed or closed.
+
+Remote Control and push notifications are always off (pm_remote_control: off,
+pm_push: off): a run never registers a session on the account or sends a
+notification. Before anything is launched, the dry-run command lines are read
+and the run refuses if either session would carry either. On every exit path
+(a failed check, an exception, TERM, HUP or Ctrl-C) the run's zellij sessions
+and its Claude Code processes (the recorded pids, each killed only once its own
+command line shows the run's session name) are killed, and the run folder and
+transcripts deleted; a run's start, and the shell entry's exit, clean what an
+earlier run with the e2e- prefix left. --keep keeps the files, never the
+sessions. --sweep only cleans. The sessions load this checkout's plugin
 through a `claude` wrapper on PATH that adds --plugin-dir, so the run tests
 the code here, not an installed copy.
 
@@ -23,7 +35,9 @@ a comma-separated list of plugin ids, turns those plugins off in the scratch pro
 (for a machine whose own plugins would get in the way).
 """
 import argparse
+from contextlib import contextmanager
 from datetime import datetime
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -32,6 +46,7 @@ import re
 import secrets
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -50,6 +65,13 @@ for key in list(os.environ):
 os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
 
 REAL_CLAUDE = shutil.which('claude')
+# Managed settings beat the launcher's flag settings, so they are read too.
+MANAGED = Path('/etc/claude-code/managed-settings.json')
+# What the run's names look like; nothing without the e2e- prefix is ever killed.
+HEX = r'[0-9a-f]{6}'
+ZELLIJ_NAME = re.compile(r'^e2e-squad-(?:fresh-)?(%s)$' % HEX)
+SESSION_NAME = re.compile(r'^e2e-(%s)-(?:fresh-)?(?:board|work)$' % HEX)
+QUIET = ('pm_remote_control: off', 'pm_push: off')
 MODEL = os.environ.get('E2E_MODEL', 'haiku')
 TURN = float(os.environ.get('E2E_TURN_TIMEOUT', '240'))
 CODEWORD = 'BLUEFINCH-%s' % secrets.token_hex(2).upper()
@@ -64,7 +86,8 @@ class Run:
         self.project = self.dir / 'e2e-project'
         self.state = self.dir / 'state'
         self.bin = self.dir / 'bin'
-        self.session = 'squad-e2e-' + self.hex
+        self.session = 'e2e-squad-' + self.hex
+        self.fresh_session = 'e2e-squad-fresh-' + self.hex
         self.results = {}
         self.defects = []
         self.log_lines = []
@@ -76,14 +99,16 @@ class Run:
         line = time.strftime('%H:%M:%S ') + text
         self.log_lines.append(line)
         print(line, flush=True)
-        with (self.dir / 'run.log').open('a') as f:
-            f.write(line + '\n')
+        if self.dir.is_dir():
+            with (self.dir / 'run.log').open('a') as f:
+                f.write(line + '\n')
 
     def result(self, check, status, seen):
         self.results[check] = {'status': status, 'seen': seen}
         self.log('CHECK %s: %s: %s' % (check, status.upper(), seen))
-        (self.dir / 'results.json').write_text(json.dumps(
-            {'results': self.results, 'defects': self.defects, 'dialogs': self.dialogs}, indent=2))
+        if self.dir.is_dir():
+            (self.dir / 'results.json').write_text(json.dumps(
+                {'results': self.results, 'defects': self.defects, 'dialogs': self.dialogs}, indent=2))
 
     def defect(self, text):
         self.defects.append(text)
@@ -100,6 +125,8 @@ class Run:
         return self.project / '.claude/squad.local.md'
 
     def set_setting(self, key, value):
+        if key in ('pm_remote_control', 'pm_push'):
+            raise ValueError('the e2e run keeps %s off' % key)
         path = self.settings_path()
         text = path.read_text()
         text, n = re.subn(r'(?m)^%s:.*$' % re.escape(key), '%s: %s' % (key, value), text, count=1)
@@ -124,9 +151,11 @@ class Run:
             'project_number: 0', 'scratch_root: %s' % self.state, 'decider: the owner',
             'project_manager_model: %s' % MODEL, 'project_manager_effort: low',
             'pm_sessions: two', 'conductor_session: %s' % self.session, 'conductor_tab: e2e-work',
-            'management_tab: e2e-board', 'continuation_mode: legacy', 'conductor_wake_after_minutes: 1',
+            'management_tab: e2e-board', 'management_name: e2e-%s-board' % self.hex,
+            'work_name: e2e-%s-work' % self.hex, *QUIET, 'continuation_mode: legacy', 'conductor_wake_after_minutes: 1',
             'status_time: 23:59', 'quiet_days: 0', 'github_reply_observer: false', 'quota_command: true',
             '---', '', 'Scratch settings for the two-sessions end-to-end check.', '']))
+        write_quiet_local(self.project)
         extra = project_settings(os.environ)
         if extra:
             (self.project / '.claude/settings.json').write_text(json.dumps(extra, indent=2))
@@ -332,28 +361,199 @@ class Run:
 
     # --- cleanup -------------------------------------------------------------------
 
-    def cleanup(self, extra_sessions=()):
-        sids = {r.get('session_id') for r in (self.record('work'), self.record('management')) if r}
-        for session in (self.session, *extra_sessions):
-            subprocess.run(['zellij', 'kill-session', session], capture_output=True, env=self.env())
-            subprocess.run(['zellij', 'delete-session', '--force', session], capture_output=True, env=self.env())
-        if self.keep:
+    def cleanup(self):
+        """Kill the run's sessions and processes; delete its folder and transcripts (--keep: not the files)."""
+        if self.keep and self.dir.is_dir():
+            (self.dir / 'KEEP').touch()
             self.log('kept %s' % self.dir)
+        sweep(self.base, only=self.hex)
+
+
+# --- refusing and cleaning ---------------------------------------------------------
+
+
+def refusal(plan, managed=None):
+    """Why this dry-run plan of squad start must not be launched: a session would carry Remote Control
+    or push notifications. Empty when every session has both off in its flag settings."""
+    reasons = []
+    roles = plan.get('roles') or []
+    if not roles:
+        reasons.append('the dry run lists no session')
+    for role in roles:
+        name, argv = role.get('role'), role.get('argv') or []
+        if [a for a in argv if a.startswith('--remote-control')]:
+            reasons.append('%s would start with --remote-control' % name)
+        if '--settings' not in argv[:-1]:
+            reasons.append('%s has no flag settings to turn Remote Control and push off' % name)
+            continue
+        value = argv[argv.index('--settings') + 1]
+        # The management session's flag settings are a file the dry run shows; the others are inline.
+        try:
+            flags = plan.get('management_settings') if name == 'management' else json.loads(value)
+        except ValueError:
+            flags = None
+        if not isinstance(flags, dict):
+            reasons.append('%s flag settings cannot be read' % name)
+            continue
+        for key, what in (('remoteControlAtStartup', 'Remote Control'), ('agentPushNotifEnabled', 'push')):
+            if flags.get(key) is not False:
+                reasons.append('%s does not turn %s off (%s is %r)' % (name, what, key, flags.get(key)))
+    for key, what in (('remoteControlAtStartup', 'Remote Control'), ('agentPushNotifEnabled', 'push')):
+        if isinstance(managed, dict) and managed.get(key) is True:
+            reasons.append('the managed settings turn %s on for every session, beating the run\'s flags' % what)
+    return reasons
+
+
+def managed_settings():
+    try:
+        return json.loads(MANAGED.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def guard(run, cwd=None, env=None):
+    """Refuse (SystemExit 2) unless squad start's dry run shows Remote Control and push off for both."""
+    out = subprocess.run([str(run.bin / 'squad'), 'start', '--dry-run'], cwd=cwd or run.project, capture_output=True,
+                         text=True, timeout=120, stdin=subprocess.DEVNULL, env=env or run.env())
+    try:
+        plan = json.loads(out.stdout[out.stdout.index('{'):out.stdout.rindex('}') + 1])
+    except ValueError:
+        plan = {}
+    reasons = refusal(plan, managed_settings()) if out.returncode == 0 else [
+        'squad start --dry-run exited %d: %s' % (out.returncode, out.stderr.strip()[-300:])]
+    if reasons:
+        run.log('REFUSED: ' + '; '.join(reasons))
+        raise SystemExit(2)
+    run.log('dry run: no session carries Remote Control or push')
+
+
+def command_line(pid):
+    try:
+        return Path('/proc/%d/cmdline' % pid).read_bytes().decode(errors='replace').split('\0')
+    except (OSError, ValueError):
+        return []
+
+
+def ours(pid, base, hexes):
+    """True when the process belongs to one of these runs: a Claude Code named e2e-<hex>-work or -board,
+    or the launcher waiting to become one, with its records in that run's folder under base."""
+    args = command_line(pid)
+    for flag, value in zip(args, args[1:]):
+        found = SESSION_NAME.match(value) if flag == '-n' else None
+        if found and found.group(1) in hexes:
+            return True
+        if flag == '--dir' and any(a.endswith('pm_sessions.py') for a in args):
+            try:
+                inside = Path(value).resolve().relative_to(Path(base).resolve())
+            except ValueError:
+                continue
+            top = inside.parts[0] if inside.parts else ''
+            if re.fullmatch('run-' + HEX, top) and top[4:] in hexes:
+                return True
+    return False
+
+
+def gone(pid):
+    try:
+        stat = Path('/proc/%d/stat' % pid).read_text()
+    except OSError:
+        return True
+    return stat[stat.rfind(')') + 2:].split()[0] in ('Z', 'X')
+
+
+def kill(pid, base, hexes):
+    """TERM, then KILL if it is still there and its command line still shows it is one of ours: a pid
+    reused by another process in the meantime is left alone."""
+    for sig, wait in ((signal.SIGTERM, 5.0), (signal.SIGKILL, 5.0)):
+        if sig == signal.SIGKILL and not ours(pid, base, hexes):
             return
-        for sid in sids:
-            path = self.transcript(sid=sid)
-            if path:
-                shutil.rmtree(path.with_suffix(''), ignore_errors=True)
-                path.unlink(missing_ok=True)
-        key = re.sub(r'[^A-Za-z0-9]', '-', str(self.project.resolve()))
-        shutil.rmtree(Path.home() / '.claude/projects' / key, ignore_errors=True)
-        results = self.dir / 'results.json'
-        keep = results.read_text() if results.exists() else '{}'
-        log = (self.dir / 'run.log').read_text()
-        shutil.rmtree(self.dir, ignore_errors=True)
-        self.dir.mkdir(parents=True)
-        (self.dir / 'results.json').write_text(keep)
-        (self.dir / 'run.log').write_text(log)
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            return
+        deadline = time.time() + wait
+        while time.time() < deadline and not gone(pid):
+            time.sleep(0.1)
+        if gone(pid):
+            return
+
+
+def zellij_listed():
+    out = subprocess.run(['zellij', 'list-sessions', '--no-formatting'], capture_output=True, text=True)
+    return [line.split()[0] for line in out.stdout.splitlines() if line.strip()]
+
+
+def sweep(base, only=None):
+    """Clean what e2e runs left under base (only=HEX: that run alone): their zellij sessions, their
+    Claude Code processes, their transcripts and their run folders (a folder holding KEEP keeps its
+    files). Returns what it did, one line each."""
+    base = Path(base)
+    done = []
+    runs = sorted(p for p in base.glob('run-*') if p.is_dir() and re.fullmatch(HEX, p.name[4:])
+                  and (only is None or p.name[4:] == only))
+    try:
+        listed = zellij_listed() if shutil.which('zellij') else []
+    except OSError:
+        listed = []
+    # The runs cleaned: the run folders under this base (plus the current run), nothing else. A listed
+    # session or a process of another base's run is never named here, so it is never touched.
+    hexes = {p.name[4:] for p in runs} | ({only} if only else set())
+    for name in listed:
+        found = ZELLIJ_NAME.match(name)
+        if found and found.group(1) in hexes:
+            subprocess.run(['zellij', 'kill-session', name], capture_output=True)
+            subprocess.run(['zellij', 'delete-session', '--force', name], capture_output=True)
+            done.append('zellij session ' + name)
+    records = []
+    for folder in runs:
+        for path in folder.glob('**/runtime/pm/*.json'):
+            try:
+                record = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(record, dict):
+                records.append(record)
+    pids = {r['pid'] for r in records if isinstance(r.get('pid'), int)}
+    pids |= {int(p.name) for p in Path('/proc').iterdir() if p.name.isdigit()}
+    for pid in sorted(pids - {os.getpid()}):
+        if ours(pid, base, hexes):
+            kill(pid, base, hexes)
+            done.append('process %d' % pid)
+    projects = Path.home() / '.claude/projects'
+    for record in records:
+        sid = record.get('session_id')
+        for path in projects.glob('*/%s.jsonl' % sid) if sid else []:
+            shutil.rmtree(path.with_suffix(''), ignore_errors=True)
+            path.unlink(missing_ok=True)
+            done.append('transcript ' + sid)
+    for folder in runs:
+        for project in (folder / 'e2e-project', folder / 'fresh-home/project'):
+            key = re.sub(r'[^A-Za-z0-9]', '-', str(project.resolve()))
+            if (projects / key).exists():
+                shutil.rmtree(projects / key, ignore_errors=True)
+                done.append('transcripts of ' + key)
+        if not (folder / 'KEEP').exists():
+            shutil.rmtree(folder, ignore_errors=True)
+            done.append('run folder ' + folder.name)
+    return done
+
+
+@contextmanager
+def exclusive(base):
+    """One e2e run (or sweep) at a time under base: a second one is refused, so it cleans nothing."""
+    base.mkdir(parents=True, exist_ok=True)
+    with (base / '.lock').open('w') as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print('two-sessions e2e: another run is going under %s; nothing was started or cleaned.' % base,
+                  file=sys.stderr)
+            raise SystemExit(2)
+        yield
+
+
+def on_signal(number, _frame):
+    raise SystemExit(128 + number)
 
 
 def stamp(entry):
@@ -637,7 +837,7 @@ class Pty:
 def check_fresh_home(run):
     home = run.dir / 'fresh-home'
     project = home / 'project'
-    session = 'squad-e2e-fresh-' + run.hex
+    session = run.fresh_session
     (project / '.claude').mkdir(parents=True)
     steps = []
     env = {k: v for k, v in os.environ.items() if k not in ('HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME')}
@@ -651,8 +851,11 @@ def check_fresh_home(run):
         '---', 'repository: e2e-owner/e2e-none', 'scratch_root: %s/state' % home, 'decider: the owner',
         'project_manager_model: %s' % MODEL, 'project_manager_effort: low', 'pm_sessions: two',
         'conductor_session: %s' % session, 'conductor_tab: e2e-work', 'management_tab: e2e-board',
+        'management_name: e2e-%s-fresh-board' % run.hex, 'work_name: e2e-%s-fresh-work' % run.hex, *QUIET,
         'quota_command: true', '---', '']))
+    write_quiet_local(project)
     subprocess.run(['git', 'init', '-q', str(project)], check=True)
+    guard(run, cwd=project, env=env)
     doctor = subprocess.run(['squad', 'doctor', '--offline'], capture_output=True, text=True, env=env, cwd=project)
     steps.append('squad doctor --offline rc=%d: %s' % (doctor.returncode, ' | '.join(
         l for l in doctor.stdout.splitlines() if not l.startswith('OK'))[:500]))
@@ -696,9 +899,8 @@ def check_fresh_home(run):
         steps.append('the attached client\'s tab bar: %s' % ' '.join(term.text().split())[-200:])
     finally:
         term.stop()
-        for s in (session,):
-            subprocess.run(['zellij', 'kill-session', s], capture_output=True, env=run.env())
-            subprocess.run(['zellij', 'delete-session', '--force', s], capture_output=True, env=run.env())
+        subprocess.run(['zellij', 'kill-session', session], capture_output=True, env=run.env())
+        subprocess.run(['zellij', 'delete-session', '--force', session], capture_output=True, env=run.env())
     run.result('7', 'walked', ' || '.join(steps))
 
 
@@ -712,7 +914,8 @@ STEPS = ((check_start, ('1',)), (check_status_and_relay, ('2', '5')), (check_que
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument('--keep', action='store_true', help='leave the run folder, sessions and transcripts')
+    p.add_argument('--keep', action='store_true', help='leave the run folder and transcripts (never the sessions)')
+    p.add_argument('--sweep', action='store_true', help='only clean what earlier e2e runs left, then exit')
     p.add_argument('--only', metavar='CHECKS', help='comma-separated check numbers, such as 3 or 2,6')
     p.add_argument('--fresh-home-only', action='store_true', help='the same as --only 7')
     p.add_argument('--skip-fresh-home', action='store_true', help='every check but 7')
@@ -755,6 +958,14 @@ def outcome(wanted, results):
     return (1 if bad else 0), missing
 
 
+def write_quiet_local(project):
+    """A second guard beside the flag settings: Remote Control and push off in the project's own local
+    settings, which Claude Code reads before anything else."""
+    (project / '.claude').mkdir(parents=True, exist_ok=True)
+    (project / '.claude/settings.local.json').write_text(json.dumps(
+        {'remoteControlAtStartup': False, 'agentPushNotifEnabled': False}, indent=2))
+
+
 def project_settings(env):
     """The scratch project's .claude/settings.json, or None: E2E_DISABLE_PLUGINS turns plugins off."""
     ids = [i.strip() for i in (env.get('E2E_DISABLE_PLUGINS') or '').split(',') if i.strip()]
@@ -770,24 +981,35 @@ def main(argv=None):
     a = parser().parse_args(argv)
     wanted = requested(argv, a)
     base = Path(BASE).expanduser()
-    run = Run(base, a.keep)
-    run.setup()
-    try:
-        steps = steps_for(wanted)
-        if check_start in steps and not check_start(run):
-            steps = [s for s in steps if s is check_fresh_home]
-        for step, checks in STEPS:
-            if step is check_start or step not in steps:
-                continue
-            try:
-                step(run)
-            except Exception as error:  # noqa: BLE001 -- record and go on to the next check
-                run.log('%s raised %r' % (step.__name__, error))
-                for check in checks:
-                    if check in wanted:
-                        run.result(check, 'failed', '%s raised %r' % (step.__name__, error))
-    finally:
-        run.cleanup(extra_sessions=('squad-e2e-fresh-' + run.hex,))
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, on_signal)
+    with exclusive(base):
+        for line in sweep(base):
+            print('cleaned from an earlier run: ' + line, flush=True)
+        if a.sweep:
+            return 0
+        run = Run(base, a.keep)
+        try:
+            run.setup()
+            guard(run)
+            steps = steps_for(wanted)
+            if check_start in steps and not check_start(run):
+                steps = [s for s in steps if s is check_fresh_home]
+            for step, checks in STEPS:
+                if step is check_start or step not in steps:
+                    continue
+                try:
+                    step(run)
+                except Exception as error:  # noqa: BLE001 -- record and go on to the next check
+                    run.log('%s raised %r' % (step.__name__, error))
+                    for check in checks:
+                        if check in wanted:
+                            run.result(check, 'failed', '%s raised %r' % (step.__name__, error))
+        finally:
+            # A second signal must not cut the cleaning short.
+            for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+                signal.signal(number, signal.SIG_IGN)
+            run.cleanup()
     code, missing = outcome(wanted, run.results)
     for check in missing:
         run.log('CHECK %s: NOT REACHED' % check)

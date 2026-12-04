@@ -41,6 +41,31 @@ Claude Code, the two conversations proved with real zellij and Claude Code
 - The end-to-end script runs one check alone with `--only 3` (or `--only 2,6`),
   exits non-zero when a requested check is never reached, asserts the stop fix
   in check 6, and turns plugins off only when `E2E_DISABLE_PLUGINS` names them.
+- New settings `pm_remote_control` and `pm_push` (`on` by default, as before:
+  the management session starts with Remote Control and may push). With `off`
+  the launcher passes no `--remote-control`, and every launched session's flag
+  settings turn `remoteControlAtStartup` or `agentPushNotifEnabled` off, so a
+  Remote Control at startup turned on in your own settings stays off too.
+  `squad status` shows Remote Control and push for each role; `squad doctor`
+  shows what the two settings do and flags any value but `on` or `off`.
+- The end-to-end script registered its sessions with Remote Control on the
+  signed-in account and could send push notifications. It now always runs with
+  both off, and refuses to launch when the `squad start --dry-run` command line
+  or flag settings of either session would carry either. Its names carry the
+  `e2e-` prefix (zellij session `e2e-squad-<hex>`, sessions `e2e-<hex>-work`
+  and `e2e-<hex>-board`). On every exit, a failed check, Ctrl-C, TERM or HUP
+  included, it kills its zellij sessions and its Claude Code processes (each
+  only once its command line shows the run's own name) and deletes its folder
+  and transcripts; the shell entry's exit trap and the next run clean what an
+  earlier run left, and `--keep` keeps files, never sessions. Results are
+  printed at the end rather than left in the run folder.
+- The empty shell tab of a newcomer's very first zellij session is now tidied:
+  with no session at all, zellij lists nothing and exits 1 saying so, which the
+  launcher took for a failed listing and so closed nothing. That one answer now
+  counts as an empty listing; any other failure still closes nothing.
+- `squad alert --text='TEXT'` posts the alert inline, like `squad relay add
+  --text`, so an unattended management session need not write a file;
+  `--text=` or `--` takes text that starts with `-`, and empty text is refused.
 
 Claude Code, the Project Manager launcher (first part of two conversations):
 

@@ -65,6 +65,14 @@ def mode(config):
     return value
 
 
+def switch(config, key):
+    """pm_remote_control and pm_push: True for on (the default), False for off."""
+    value = str(config.get(key) or 'on').strip().lower()
+    if value not in ('on', 'off'):
+        raise ValueError('%s must be on or off, not %s' % (key, value))
+    return value == 'on'
+
+
 def names(config):
     project = project_of(config)
     slug = re.sub(r'[^A-Za-z0-9_-]', '-', Path(project).name)[:30]
@@ -156,14 +164,29 @@ def work_prompt(config, topic):
             % (PLUGIN / 'skills/project-manager/SKILL.md', SCRIPTS))
 
 
-def management_settings(directory):
-    return {'crossSessionInbound': 'accept', 'agentPushNotifEnabled': True, 'permissions': {'allow': [
+def forced_off(record):
+    """What the flag settings turn off for this session: they beat the user's own settings, so a
+    Remote Control at startup or push the user turned on for every session stays off here too."""
+    out = {}
+    if record.get('pm_remote_control') == 'off':
+        out['remoteControlAtStartup'] = False
+    if record.get('pm_push') == 'off':
+        out['agentPushNotifEnabled'] = False
+    return out
+
+
+def management_settings(directory, record=None):
+    record = record or {}
+    push = record.get('push', True)
+    data = {'crossSessionInbound': 'accept', 'agentPushNotifEnabled': push, 'permissions': {'allow': [
         # The board is read in its one exact form: a prefix would also allow
         # `board restore` and `board snapshot`, which change state.
         'Read(/%s/**)' % directory, 'Bash(bash %s/squad.sh board)' % SCRIPTS,
         'Bash(bash %s/squad.sh relay *)' % SCRIPTS, 'Bash(squad relay *)', 'Bash(squad board)',
-        'Bash(squad alert *)', 'Bash(gh issue view *)', 'PushNotification', 'SendMessage', 'ListAgents',
-        'ToolSearch']}}
+        'Bash(squad alert *)', 'Bash(gh issue view *)'] + (['PushNotification'] if push else []) +
+        ['SendMessage', 'ListAgents', 'ToolSearch']}}
+    data.update(forced_off(record))
+    return data
 
 
 def render(config, role, directory, own):
@@ -180,6 +203,7 @@ def new_record(config, role, session, resume_id, topic):
     directory, own = pm_dir(config), names(config)
     model, effort = model_config(config, 'claude-code')
     two = role != 'single'
+    remote, push = switch(config, 'pm_remote_control'), switch(config, 'pm_push')
     record = {'schema': SCHEMA, 'role': role, 'launch_id': uuid.uuid4().hex,
               'session_id': resume_id or str(uuid.uuid4()), 'resume': bool(resume_id),
               'name': own['management' if role == 'management' else 'work'],
@@ -191,7 +215,9 @@ def new_record(config, role, session, resume_id, topic):
               'model': model, 'effort': effort,
               'permission_mode': (config.get('management_permission_mode') or 'default') if role == 'management'
               else config.get('work_permission_mode') or None,
-              'remote_control': role == 'management', 'settings_file': None,
+              'remote_control': role == 'management' and remote, 'push': role == 'management' and push,
+              'pm_remote_control': 'on' if remote else 'off', 'pm_push': 'on' if push else 'off',
+              'settings_file': None,
               'role_file': str(directory / (role + '.md')) if two else None,
               'wait_for': str(directory / 'management.json') if role == 'work' else None}
     if role == 'management':
@@ -207,7 +233,9 @@ def argv(record):
     if record['role'] == 'management':
         args += ['--settings', record['settings_file']]
     elif record['role'] == 'work':
-        args += ['--settings', ACCEPT]
+        args += ['--settings', json.dumps(dict(json.loads(ACCEPT), **forced_off(record)))]
+    elif forced_off(record):
+        args += ['--settings', json.dumps(forced_off(record))]
     if record.get('permission_mode'):
         args += ['--permission-mode', record['permission_mode']]
     if record.get('remote_control'):
@@ -231,13 +259,20 @@ def environment(record, base):
 # --- zellij -------------------------------------------------------------------
 
 
+NO_SESSIONS = 'No active zellij sessions found.'
+
+
 def sessions():
-    """Each session name, True when it has exited; None when zellij could not list them."""
+    """Each session name, True when it has exited; None when zellij could not list them. With no
+    session at all zellij exits 1 and says NO_SESSIONS (0.44.3): that listing worked and is empty."""
     try:
-        out = call(['zellij', 'list-sessions', '--no-formatting'])
-    except ValueError:
+        out = subprocess.run(['zellij', 'list-sessions', '--no-formatting'], text=True, capture_output=True)
+    except OSError:
         return None
-    return {line.split()[0]: 'EXITED' in line for line in out.splitlines() if line.strip()}
+    if out.returncode:
+        said = (out.stderr.strip() or out.stdout.strip()).splitlines()
+        return {} if out.returncode == 1 and said == [NO_SESSIONS] else None
+    return {line.split()[0]: 'EXITED' in line for line in out.stdout.splitlines() if line.strip()}
 
 
 def ensure_session(session):
@@ -515,13 +550,16 @@ def dry_plan(config, roles, session, topic):
                     'argv': argv(record), 'env': {'set': env, 'unset': list(STRIP) + ['CLAUDE_CODE_MESSAGING_*', 'SQUAD_*']}})
     plan = {'action': 'dry-run', 'mode': mode(config), 'zellij_session': session, 'order': roles, 'roles': out}
     if 'management' in roles:
-        plan['management_settings'] = management_settings(directory)
+        record = new_record(config, 'management', session, None, topic)
+        plan['management_settings'] = management_settings(directory, record)
     return plan
 
 
 def start(config, role='both', topic='delivery', background=False, repair=False, dry_run=False):
     roles = plan_roles(config, role)
     model_config(config, 'claude-code')
+    for key in ('pm_remote_control', 'pm_push'):
+        switch(config, key)
     session = choose_session(config)
     if dry_run:
         return dry_plan(config, roles, session, topic)
@@ -577,7 +615,7 @@ def start(config, role='both', topic='delivery', background=False, repair=False,
             if fresh['role_file']:
                 Path(fresh['role_file']).write_text(render(config, name, directory, names(config)))
             if fresh['settings_file']:
-                atomic(fresh['settings_file'], management_settings(directory))
+                atomic(fresh['settings_file'], management_settings(directory, fresh))
             path = directory / (name + '.json')
             atomic(path, fresh)
             output = meeting.zellij(session, 'new-tab', '--name', tab, '--cwd', fresh['project'], '--close-on-exit',
@@ -976,8 +1014,9 @@ def briefing_ask(directory, when):
 
 
 def alert_ask(rid, item):
-    return ('Relay item %s (%s) is still not acked after two resends. Post it as an alert: write a file with that '
-            'first line and the item\'s text (squad relay list --json), then squad alert --file F.'
+    return ('Relay item %s (%s) is still not acked after two resends. Post it as an alert, with that first line '
+            'and the item\'s text (squad relay list --json), inline: squad alert --text=\'TEXT\' (single quotes; '
+            'an apostrophe is \'\\\'\'). No file is needed.'
             % (rid, relay.first_line(item)))
 
 

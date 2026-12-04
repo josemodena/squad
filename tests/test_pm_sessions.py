@@ -32,9 +32,18 @@ st = json.load(open(path))
 def save():
     json.dump(st, open(path, 'w'))
 if args[:1] == ['list-sessions']:
+    if st.get('list_fail'):
+        st['list_fail'] -= 1
+        save()
+        print(os.environ.get('FAKE_LIST_FAIL', ''), file=sys.stderr)
+        sys.exit(1)
     for n, s in st['sessions'].items():
         print(n + ' [Created 1h ago]' + (' (EXITED - attach to resurrect)' if s.get('exited') else ''))
-    sys.exit(0 if st['sessions'] else 1)
+    if not st['sessions']:
+        # zellij 0.44.3, verified: no session at all is exit 1 with this line on stderr.
+        print('No active zellij sessions found.', file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0)
 if args[:2] == ['attach', '--create-background']:
     fresh = json.loads(os.environ.get('FAKE_NEW_SESSION') or '[{"id": 0, "name": "Tab #1", "pane": 0}]')
     s = st['sessions'].setdefault(args[2], {'tabs': fresh, 'clients': []})
@@ -322,6 +331,65 @@ class Argv(Fixture):
         self.assertEqual(named, {'management': 'front', 'work': 'back'})
 
 
+class RemoteControlAndPush(Fixture):
+    """pm_remote_control and pm_push: on by default for the management session; off for every launched one."""
+
+    def flag_settings(self, argv):
+        value = argv[argv.index('--settings') + 1]
+        return json.loads(Path(value).read_text() if value.startswith('/') else value)
+
+    def test_defaults_keep_remote_control_and_push_on_for_management(self):
+        self.start()
+        management, work = pm.argv(self.record('management')), pm.argv(self.record('work'))
+        self.assertIn('--remote-control', management)
+        self.assertIs(self.flag_settings(management)['agentPushNotifEnabled'], True)
+        self.assertNotIn('remoteControlAtStartup', self.flag_settings(management))
+        self.assertEqual(self.flag_settings(work), {'crossSessionInbound': 'accept'})
+        self.assertIs(self.record('management')['push'], True)
+        self.assertIs(self.record('work')['push'], False)
+
+    def test_off_passes_no_flag_and_writes_both_off_in_every_settings(self):
+        # The user's own settings may turn Remote Control on at startup; the flag settings beat them.
+        self.write_settings(pm_sessions='two', pm_remote_control='off', pm_push='off')
+        self.start()
+        for role in ('management', 'work'):
+            argv = pm.argv(self.record(role))
+            self.assertFalse([a for a in argv if a.startswith('--remote-control')], role)
+            data = self.flag_settings(argv)
+            self.assertIs(data['remoteControlAtStartup'], False, role)
+            self.assertIs(data['agentPushNotifEnabled'], False, role)
+            self.assertEqual(data['crossSessionInbound'], 'accept')
+            self.assertIs(self.record(role)['remote_control'], False)
+            self.assertIs(self.record(role)['push'], False)
+        allow = json.loads((self.directory() / 'management-settings.json').read_text())['permissions']['allow']
+        self.assertNotIn('PushNotification', allow)
+
+    def test_each_setting_alone(self):
+        self.write_settings(pm_sessions='two', pm_push='OFF')
+        plan = {r['role']: r['argv'] for r in self.start(dry_run=True)['roles']}
+        self.assertIn('--remote-control', plan['management'])
+        self.assertIs(self.start(dry_run=True)['management_settings']['agentPushNotifEnabled'], False)
+        self.assertNotIn('remoteControlAtStartup', self.start(dry_run=True)['management_settings'])
+        self.write_settings(pm_sessions='two', pm_remote_control='off')
+        plan = self.start(dry_run=True)
+        self.assertNotIn('--remote-control', plan['roles'][1]['argv'])
+        self.assertIs(plan['management_settings']['agentPushNotifEnabled'], True)
+        self.assertIs(plan['management_settings']['remoteControlAtStartup'], False)
+
+    def test_the_single_session_gets_both_off_too(self):
+        self.write_settings(pm_remote_control='off', pm_push='off')
+        self.start()
+        argv = pm.argv(self.record('single'))
+        self.assertNotIn('--remote-control', argv)
+        self.assertEqual(self.flag_settings(argv), {'remoteControlAtStartup': False, 'agentPushNotifEnabled': False})
+
+    def test_another_value_is_refused_before_anything_starts(self):
+        self.write_settings(pm_sessions='two', pm_push='maybe')
+        with self.assertRaisesRegex(ValueError, 'pm_push must be on or off, not maybe'):
+            self.start()
+        self.assertEqual(self.calls(), [])
+
+
 class Runner(Fixture):
     def launched(self, role):
         return self.record(role)['launch_id']
@@ -507,16 +575,35 @@ class Reconcile(Fixture):
         self.start(background=True)
         self.assertEqual(self.actions('close-tab-by-id'), [])
 
-    def test_a_failed_session_listing_closes_nothing(self):
-        # zellij list-sessions exits non-zero (here: no session at all); that does not prove
-        # the session was created by this run, so its tabs are never closed.
+    def test_no_session_at_all_is_a_listing_that_worked(self):
+        # A newcomer's very first zellij session: list-sessions exits 1 saying no session exists.
+        # That is an empty listing, not a failure, so the run created the session and its empty
+        # shell tab goes.
         state = self.zstate()
         del state['sessions']['claude']
         self.zstate(state)
+        self.assertEqual(pm.sessions(), {})
         result = self.start(background=True)
-        self.assertEqual(self.actions('close-tab-by-id'), [])
-        self.assertEqual([t['name'] for t in self.tabs()], ['Tab #1', 'lead', 'board'])
-        self.assertNotEqual(result['session'], 'created')
+        self.assertEqual(result['session'], 'created')
+        self.assertEqual([t['name'] for t in self.tabs()], ['lead', 'board'])
+        self.assertEqual([c[-1] for c in self.actions('close-tab-by-id')], ['0'])
+
+    def test_a_failed_session_listing_closes_nothing(self):
+        # Any other non-zero exit is a real failure; it does not prove the session was created
+        # by this run, so its tabs are never closed.
+        for message in ('Error: could not connect to the server', ''):
+            with self.subTest(message=message):
+                # Fails twice: once for the assertion here, once for the launcher's first listing.
+                self.zstate({'sessions': {}, 'next': 5, 'list_fail': 2})
+                for role in ('management', 'work'):
+                    (self.directory() / (role + '.json')).unlink(missing_ok=True)
+                os.environ['FAKE_LIST_FAIL'] = message
+                os.environ['FAKE_NEW_SESSION'] = json.dumps([{'id': 0, 'name': 'Tab #1', 'pane': 0}])
+                self.assertIsNone(pm.sessions())
+                result = self.start(background=True)
+                self.assertEqual(self.actions('close-tab-by-id'), [])
+                self.assertIn('Tab #1', [t['name'] for t in self.tabs()])
+                self.assertNotEqual(result['session'], 'created')
 
     def test_two_starts_racing_on_a_new_session_close_nothing(self):
         # Both listed the sessions before either created it, so both believe they created it.
