@@ -1,0 +1,751 @@
+#!/usr/bin/env python3
+"""Open the Project Manager's conversations in named zellij tabs (Claude Code only).
+
+`pm_sessions: one` (the default) opens the Project Manager alone, as `single`, in
+`conductor_tab`. `pm_sessions: two` opens a work session there and a management
+session, the one the Decider talks to, in `management_tab`. Each role keeps one
+record, `<runtime>/pm/<role>.json`; a role is live while the process the record
+names runs, whatever its tab is called. See docs/reference/configuration.md.
+
+    pm_sessions.py start [--role management|work|both] [--background] [--repair] [--dry-run] [--topic T]
+    pm_sessions.py status --json
+    pm_sessions.py _run ROLE LAUNCH_ID [--dir DIR]   (the tab's command; execs claude)
+    pm_sessions.py _hook                             (SessionStart; stdin is the hook input)
+"""
+import argparse
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import time
+import uuid
+
+import meeting
+from meeting import call, locked, model_config
+from squad_runtime import atomic, read, root, settings
+import wake
+
+SCRIPTS = Path(__file__).resolve().parent
+PLUGIN = SCRIPTS.parent
+SCHEMA = 1
+ROLES = ('management', 'work', 'single')
+CLAUDE_FLOOR = (2, 1, 236)
+ACCEPT = json.dumps({'crossSessionInbound': 'accept'})
+STRIP = ('CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_PROJECT_DIR')
+GREETING = 'Greet the Decider in one ANSWER line and say the work runs in the other tab.'
+TRUST_HINT = ("First run in a folder: Claude Code asks whether you trust it. "
+              "Choose 'Yes, I trust this folder' (the default answer is No).")
+REPAIR = 'Inspect it, then run squad start --repair.'
+
+
+# --- settings and names -------------------------------------------------------
+
+
+def project_of(config):
+    return str(Path(config.get('project_dir') or os.getcwd()).expanduser().resolve())
+
+
+def pm_dir(config):
+    return root(config) / 'pm'
+
+
+def mode(config):
+    value = str(config.get('pm_sessions') or 'one').strip().lower()
+    if value not in ('one', 'two'):
+        raise ValueError('pm_sessions must be one or two, not ' + value)
+    return value
+
+
+def names(config):
+    project = project_of(config)
+    slug = re.sub(r'[^A-Za-z0-9_-]', '-', Path(project).name)[:30]
+    hash4 = hashlib.sha256(project.encode()).hexdigest()[:4]
+    return {'management': config.get('management_name') or '%s-%s-board' % (slug, hash4),
+            'work': config.get('work_name') or '%s-%s-work' % (slug, hash4)}
+
+
+def tab_for(config, role):
+    return (config.get('management_tab') or 'board') if role == 'management' else wake.conductor_tab(config)
+
+
+def in_file(config, key):
+    """A key the settings file itself sets: start.sh exports every default too."""
+    try:
+        lines = Path(config.get('settings_file') or '').read_text().splitlines()
+    except OSError:
+        return None
+    for line in lines[1:] if lines and lines[0] == '---' else []:
+        if line == '---':
+            break
+        name, sep, value = line.partition(':')
+        if sep and name == key:
+            return value.strip().strip('"\'') or None
+    return None
+
+
+def choose_session(config):
+    explicit = in_file(config, 'conductor_session') or config.get('meeting_zellij_session')
+    if explicit:
+        return explicit
+    if os.environ.get('ZELLIJ') is not None and os.environ.get('ZELLIJ_SESSION_NAME'):
+        return os.environ['ZELLIJ_SESSION_NAME']
+    return wake.conductor_session({})
+
+
+def trusted(project):
+    try:
+        known = json.loads((Path.home() / '.claude.json').read_text()).get('projects') or {}
+    except (OSError, ValueError, AttributeError):
+        return False
+    path = Path(project)
+    return any((known.get(str(p)) or {}).get('hasTrustDialogAccepted') is True for p in (path, *path.parents))
+
+
+def bypass_accepted():
+    try:
+        data = json.loads((Path.home() / '.claude/settings.json').read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get('skipDangerousModePermissionPrompt') is True
+
+
+def started(pid):
+    stat = Path('/proc/%d/stat' % pid).read_text()
+    return stat[stat.rfind(')') + 2:].split()[19]
+
+
+def live(record):
+    return isinstance(record, dict) and wake.process_alive(record.get('pid'), record.get('pid_started'))
+
+
+def load(directory, role):
+    try:
+        record = read(directory / (role + '.json'))
+    except (OSError, ValueError):
+        return 'unreadable'
+    if record is not None and (not isinstance(record, dict) or record.get('schema') != SCHEMA):
+        return 'unreadable'
+    return record
+
+
+def resumable(record):
+    """A session id worth resuming: its hook ran, or Claude Code wrote its transcript."""
+    sid = isinstance(record, dict) and record.get('session_id')
+    if not sid:
+        return None
+    if record.get('hook_seen_at') or any((Path.home() / '.claude/projects').glob('*/%s.jsonl' % sid)):
+        return sid
+    return None
+
+
+# --- what each role runs ------------------------------------------------------
+
+
+def work_prompt(config, topic):
+    from coordinator import prompt
+    return (prompt(config, topic) + ' Read %s. Use scripts from %s.'
+            % (PLUGIN / 'skills/project-manager/SKILL.md', SCRIPTS))
+
+
+def management_settings(directory):
+    return {'crossSessionInbound': 'accept', 'agentPushNotifEnabled': True, 'permissions': {'allow': [
+        # The board is read in its one exact form: a prefix would also allow
+        # `board restore` and `board-chat on|off`, which change state.
+        'Read(/%s/**)' % directory, 'Bash(bash %s/squad.sh board)' % SCRIPTS,
+        'Bash(bash %s/squad.sh relay *)' % SCRIPTS, 'Bash(squad relay *)', 'Bash(squad board)',
+        'Bash(squad alert *)', 'Bash(gh issue view *)', 'PushNotification', 'SendMessage', 'ListAgents',
+        'ToolSearch']}}
+
+
+def render(config, role, directory, own):
+    peer = own['work' if role == 'management' else 'management']
+    values = {'decider': config.get('decider') or 'the Decider', 'self': own[role], 'peer': peer,
+              'runtime': str(directory), 'briefing': str(directory / 'briefing.md'),
+              'relay': str(directory / 'relay.jsonl'), 'meeting_open': str(directory / 'meeting-open'),
+              'scripts': str(SCRIPTS)}
+    text = (PLUGIN / 'docs/roles' / ('pm-%s.md' % role)).read_text()
+    return re.sub(r'\{\{(\w+)\}\}', lambda m: values[m[1]], text)
+
+
+def new_record(config, role, session, resume_id, topic):
+    directory, own = pm_dir(config), names(config)
+    model, effort = model_config(config, 'claude-code')
+    two = role != 'single'
+    record = {'schema': SCHEMA, 'role': role, 'launch_id': uuid.uuid4().hex,
+              'session_id': resume_id or str(uuid.uuid4()), 'resume': bool(resume_id),
+              'name': own['management' if role == 'management' else 'work'],
+              'peer': own['work' if role == 'management' else 'management'] if two else None,
+              'tab': tab_for(config, role), 'tab_id': None, 'zellij_session': session,
+              'project': project_of(config), 'squad_settings': str(Path(config['settings_file']).resolve()),
+              'runtime_dir': str(root(config)), 'pid': None, 'pid_started': None, 'status': 'launching',
+              'reason': '', 'started_at': time.time(), 'hook_seen_at': None, 'messaging_socket': None,
+              'model': model, 'effort': effort,
+              'permission_mode': (config.get('management_permission_mode') or 'default') if role == 'management'
+              else config.get('work_permission_mode') or None,
+              'remote_control': role == 'management', 'settings_file': None,
+              'role_file': str(directory / (role + '.md')) if two else None,
+              'wait_for': str(directory / 'management.json') if role == 'work' else None,
+              'board_rule': None, 'board_state': None}
+    if role == 'management':
+        record['settings_file'] = str(directory / 'management-settings.json')
+    if role == 'single' and meeting.board_chat(config):
+        # Board chat stays as in 0.9.1 for the one-session PM until it is retired.
+        board = {'kind': 'pm', 'harness': 'claude-code'}
+        meeting.board_settings(board, config, SCRIPTS)
+        record.update(board_rule=board['board_chat_rule'], board_state=board['board_state'])
+    record['prompt'] = None if resume_id else GREETING if role == 'management' else work_prompt(config, topic)
+    return record
+
+
+def argv(record):
+    args = ['claude', '-n', record['name']]
+    args += ['--resume', record['session_id']] if record.get('resume') else ['--session-id', record['session_id']]
+    args += ['--model', record['model'], '--effort', record['effort']]
+    if record['role'] == 'management':
+        args += ['--settings', record['settings_file']]
+    elif record['role'] == 'work':
+        args += ['--settings', ACCEPT]
+    if record.get('permission_mode'):
+        args += ['--permission-mode', record['permission_mode']]
+    if record.get('remote_control'):
+        args += ['--remote-control', record['name']]
+    for path in (record.get('board_rule'), record.get('role_file')):
+        if path:
+            args += ['--append-system-prompt-file', path]
+    if record.get('prompt') and not record.get('resume'):
+        args.append(record['prompt'])
+    return args
+
+
+def environment(record, base):
+    env = {k: v for k, v in base.items()
+           if not k.startswith(('SQUAD_', 'CLAUDE_CODE_MESSAGING_')) and k not in STRIP}
+    env.update(SQUAD_PM_ROLE=record['role'], SQUAD_PM_LAUNCH=record['launch_id'],
+               SQUAD_SETTINGS=record['squad_settings'], SQUAD_PROJECT_DIR=record['project'],
+               SQUAD_RUNTIME_DIR=record['runtime_dir'])
+    if record.get('board_state'):
+        env['SQUAD_BOARD_STATE'] = record['board_state']
+    return env
+
+
+# --- zellij -------------------------------------------------------------------
+
+
+def sessions():
+    try:
+        out = call(['zellij', 'list-sessions', '--no-formatting'])
+    except ValueError:
+        return {}
+    return {line.split()[0]: 'EXITED' in line for line in out.splitlines() if line.strip()}
+
+
+def ensure_session(session):
+    listed = sessions()
+    if listed.get(session) is False:
+        return 'running'
+    call(['zellij', 'attach', '--create-background', session])
+    for _ in range(50):
+        if sessions().get(session) is False:
+            return 'resurrected' if session in listed else 'created'
+        time.sleep(0.2)
+    raise ValueError('zellij session %s could not be started; run zellij attach %s to see why' % (session, session))
+
+
+def layout(session):
+    """Tab names by id, and the tab id of every pane by its client-facing id (terminal_N)."""
+    tabs, panes = {}, {}
+    for pane in json.loads(meeting.zellij(session, 'list-panes', '--json', '--tab') or '[]'):
+        tabs[pane['tab_id']] = pane['tab_name']
+        panes['%s_%s' % ('plugin' if pane.get('is_plugin') else 'terminal', pane['id'])] = pane['tab_id']
+    return tabs, panes
+
+
+def settled_layout(session, brought):
+    """A resurrected session restores its tabs a moment after it is listed: wait until they stop changing."""
+    current = layout(session)
+    if brought != 'resurrected':
+        return current
+    same, deadline = 0, time.monotonic() + float(os.environ.get('SQUAD_PM_SETTLE') or 10)
+    while same < 3 and time.monotonic() < deadline:
+        time.sleep(0.5)
+        latest = layout(session)
+        same = same + 1 if latest == current else 0
+        current = latest
+    return current
+
+
+def client_tabs(session, tabs, panes):
+    found = []
+    for line in meeting.zellij(session, 'list-clients').splitlines()[1:]:
+        parts = line.split()
+        if len(parts) > 1 and parts[1] in panes and tabs.get(panes[parts[1]]) not in found:
+            found.append(tabs[panes[parts[1]]])
+    return found
+
+
+def new_tab_id(session, tabs, name):
+    """The id of the tab just opened when new-tab printed none: the one new tab of that name."""
+    try:
+        latest, _ = layout(session)
+    except (ValueError, KeyError):
+        return None
+    fresh = [t for t, n in latest.items() if n == name and t not in tabs]
+    return fresh[0] if len(fresh) == 1 else None
+
+
+def close_tab(session, tabs, tab_id):
+    meeting.zellij(session, 'close-tab-by-id', str(tab_id))
+    tabs.pop(tab_id, None)
+
+
+# --- reconcile ----------------------------------------------------------------
+
+
+def decide(record, tab, tabs, resurrected=False):
+    """(action, why, tabs to close); for ambiguous, None means --repair cannot help.
+
+    A tab is closed without --repair only when it is the role's own: its id is the
+    dead record's tab_id, or, right after a resurrection (restored tabs get new
+    ids), it is the one tab of the role's name. Any other tab of that name may be
+    someone else's conversation.
+    """
+    named = sorted(t for t, n in tabs.items() if n == tab)
+    if record == 'unreadable':
+        return 'ambiguous', 'its record cannot be read', named
+    own = record.get('tab_id') if isinstance(record, dict) else None
+    if live(record):
+        if own is None and named:
+            return 'ambiguous', 'its tab id was not recorded', []
+        if own in named:
+            extra = [t for t in named if t != own]
+            return ('ambiguous', '%d tabs are named %s' % (len(named), tab), extra) if extra else ('keep', '', [])
+        return ('ambiguous', 'its conversation still runs (process %s) but not in tab %s; end it there first'
+                % (record['pid'], tab), None)
+    if len(named) > 1:
+        return 'ambiguous', '%d tabs are named %s' % (len(named), tab), named
+    if not named:
+        return 'open', '', []
+    if record is not None and (own in named or resurrected):
+        return 'replace', '', named
+    return 'ambiguous', 'tab %s is not the one this role recorded, so it may be another conversation' % tab, named
+
+
+def exit_hint(tab, proven=True):
+    hint = 'A Project Manager from an earlier version runs in tab %s. Type /exit in tab %s, then run squad start again.' % (tab, tab)
+    return hint if proven else hint + ' If it has already ended, run squad start --repair.'
+
+
+def pid_started(pid):
+    try:
+        return started(int(pid))
+    except (OSError, ValueError, TypeError, IndexError):
+        return None
+
+
+def adopt_state(adopt):
+    """running (its process is proved alive), unknown (only --repair may close it) or ended."""
+    if adopt.get('source') == 'meeting':
+        old = read(adopt['meeting_record'], {}) or {}
+        pid, when = old.get('pid'), adopt.get('pid_started')
+        if old.get('status') not in ('launching', 'running') or not pid:
+            return 'ended'
+        now = pid_started(pid)
+        # The meeting record has no start time: the one seen at adoption guards a reused pid.
+        return 'ended' if now is None or (when is not None and now != when) else 'unknown'
+    if not adopt.get('harness_pid'):
+        return 'unknown'  # fail closed: nothing ties the tab to a process
+    return 'running' if wake.process_alive(adopt['harness_pid'], adopt.get('harness_started')) else 'ended'
+
+
+def legacy(config, session, directory, record, tabs, panes, repair=False):
+    """The adoption to resume, or None; raises the /exit refusal while an old PM may still run.
+
+    An old PM is a 0.9.1 squad start meeting tab, or a session started by hand in
+    conductor_tab: no role record, or a dead one while the tab's own activity
+    record shows a live harness. Only /exit, typed by the Decider, is safe: from
+    outside nothing tells whether its turn is running. An adoption not tied to a
+    running process by pid and start time is closed only under --repair.
+    """
+    path = directory / 'adopt.json'
+    try:
+        adopt = read(path)
+    except ValueError:
+        adopt = None
+    if isinstance(adopt, dict):
+        state = adopt_state(adopt)
+        if state == 'running' or (state == 'unknown' and not repair):
+            raise ValueError(exit_hint(adopt['tab'], state == 'running'))
+        tab_id = adopt.get('tab_id')
+        if tab_id is None and adopt.get('zellij_session') == session:
+            tab_id = next((t for t, n in tabs.items() if n == adopt['tab']), None)
+        if tab_id in tabs:
+            close_tab(session, tabs, tab_id)
+        if adopt.get('meeting_record'):
+            with locked(Path(adopt['meeting_record']).parent):
+                old = read(adopt['meeting_record'], {}) or {}
+                if old and old.get('status') != 'completed':
+                    old.update(status='completed', reason='adopted as the work session')
+                    atomic(adopt['meeting_record'], old)
+        return adopt
+    if record is not None and not isinstance(record, dict):
+        return None
+    old_path = meeting.namespace(config, 'claude-code') / 'pm.json'
+    old = (read(old_path, {}) or {}) if record is None else {}
+    if old.get('status') in ('launching', 'running') and old.get('tab'):
+        old_session = old.get('zellij_session') or session
+        try:
+            present = old['tab'] in (tabs.values() if old_session == session else
+                                     meeting.zellij(old_session, 'query-tab-names').splitlines())
+        except ValueError:
+            present = False
+        if present:
+            atomic(path, {'source': 'meeting', 'meeting_record': str(old_path), 'tab': old['tab'], 'tab_id': None,
+                          'zellij_session': old_session, 'session_id': old.get('session_id'),
+                          'pid_started': pid_started(old.get('pid')), 'at': time.time()})
+            raise ValueError(exit_hint(old['tab'], False))
+    tab = wake.conductor_tab(config)
+    tab_id = next((t for t, n in sorted(tabs.items()) if n == tab), None)
+    if tab_id is None:
+        return None
+    ids = [key.split('_', 1)[1] for key, t in panes.items() if t == tab_id and key.startswith('terminal_')]
+    found, _why = wake.select_record(config, session, ids)
+    if record is not None and (live(record) or not found):
+        return None  # our own role's tab, or a crashed one: reconcile handles it
+    found = found or {}
+    atomic(path, {'source': 'tab', 'tab': tab, 'tab_id': tab_id, 'zellij_session': session,
+                  'session_id': found.get('session_id'), 'harness_pid': found.get('harness_pid'),
+                  'harness_started': found.get('harness_started'), 'at': time.time()})
+    raise ValueError(exit_hint(tab, bool(found.get('harness_pid'))))
+
+
+def release_hold(config):
+    path = wake.hold_path(config)
+    try:
+        hold = json.loads(path.read_text())
+    except (OSError, ValueError):
+        hold = None
+    if isinstance(hold, dict) and hold.get('set_by') == 'squad-stop':
+        path.unlink(missing_ok=True)
+        return 'Released the conductor hold that squad stop set.'
+    current = wake.hold_in_force(config, time.time(), tidy=False)
+    if current:
+        return ('The conductor hold is still in force: %s. Release it with squad.sh release.'
+                % wake.describe_hold(current))
+    return ''
+
+
+def preflight(config):
+    if not shutil.which('zellij'):
+        raise ValueError('Install zellij: see https://zellij.dev/documentation/installation, then run squad doctor')
+    if not shutil.which('claude'):
+        raise ValueError('Install Claude Code (claude on PATH), then run squad doctor')
+    version = re.search(r'(\d+)\.(\d+)\.(\d+)', call(['claude', '--version']))
+    if not version or tuple(map(int, version.groups())) < CLAUDE_FLOOR:
+        raise ValueError('Upgrade Claude Code to 2.1.236 or later (claude update), then run squad start again')
+    if 'INITIAL_COMMAND' not in call(['zellij', 'action', 'new-tab', '--help']):
+        raise ValueError('Upgrade zellij: new-tab must take a command after --')
+    if config.get('work_permission_mode') == 'bypassPermissions' and not bypass_accepted():
+        raise ValueError('Run `claude --permission-mode bypassPermissions` once in this folder and accept, '
+                         'or unset work_permission_mode.')
+
+
+def plan_roles(config, role):
+    if mode(config) == 'one':
+        if role == 'management':
+            raise ValueError('pm_sessions is one: there is no management session')
+        return ['single']
+    return [r for r in ('work', 'management') if role in ('both', r)]
+
+
+def dry_plan(config, roles, session, topic):
+    directory = pm_dir(config)
+    out = []
+    for role in roles:
+        old = load(directory, role)
+        record = new_record(config, role, session, resumable(old), topic)
+        env = environment(record, {})
+        out.append({'role': role, 'tab': record['tab'], 'name': record['name'],
+                    'action': 'keep' if live(old) else 'open or replace', 'resume': record['resume'],
+                    'argv': argv(record), 'env': {'set': env, 'unset': list(STRIP) + ['CLAUDE_CODE_MESSAGING_*', 'SQUAD_*']}})
+    plan = {'action': 'dry-run', 'mode': mode(config), 'zellij_session': session, 'order': roles, 'roles': out}
+    if 'management' in roles:
+        plan['management_settings'] = management_settings(directory)
+    return plan
+
+
+def start(config, role='both', topic='delivery', background=False, repair=False, dry_run=False):
+    roles = plan_roles(config, role)
+    model_config(config, 'claude-code')
+    session = choose_session(config)
+    if dry_run:
+        return dry_plan(config, roles, session, topic)
+    preflight(config)
+    notes = []
+    brought = ensure_session(session)
+    directory = pm_dir(config)
+    result = {'action': 'start', 'mode': mode(config), 'zellij_session': session, 'session': brought,
+              'roles': [], 'notes': notes}
+    opened = False
+    with locked(directory):
+        tabs, panes = settled_layout(session, brought)
+        before = client_tabs(session, tabs, panes) if background else []
+        decisions = {}
+        for name in roles:
+            record = load(directory, name)
+            adopt = (legacy(config, session, directory, record, tabs, panes, repair)
+                     if name in ('work', 'single') else None)
+            tab = tab_for(config, name)
+            action, why, closable = decide(record, tab, tabs, brought == 'resurrected')
+            if action == 'ambiguous':
+                if not repair or closable is None:
+                    raise ValueError('The %s session is ambiguous: %s. %s' % (name, why, '' if closable is None else REPAIR))
+                for tab_id in closable:
+                    close_tab(session, tabs, tab_id)
+                if record == 'unreadable':
+                    os.replace(directory / (name + '.json'), directory / ('%s.unreadable-%d.json' % (name, time.time())))
+                    record = None
+                if live(record) and record.get('tab_id') is None:
+                    named = [t for t, n in tabs.items() if n == tab]
+                    if len(named) != 1:
+                        raise ValueError('The %s session runs (process %s) but its tab cannot be told apart; '
+                                         'end it first' % (name, record['pid']))
+                    record['tab_id'] = named[0]
+                    atomic(directory / (name + '.json'), record)
+                action = 'keep' if live(record) else 'open'
+                closable = []
+            decisions[name] = (record, action, adopt, closable)
+        for name in roles:
+            record, action, adopt, closable = decisions[name]
+            if action == 'keep':
+                result['roles'].append({'role': name, 'action': 'kept', 'tab': record['tab'], 'name': record['name']})
+                continue
+            tab = tab_for(config, name)
+            for tab_id in closable:
+                close_tab(session, tabs, tab_id)
+            resume_id = (adopt or {}).get('session_id') or resumable(record)
+            fresh = new_record(config, name, session, resume_id, topic)
+            if fresh['role_file']:
+                Path(fresh['role_file']).write_text(render(config, name, directory, names(config)))
+            if fresh['settings_file']:
+                atomic(fresh['settings_file'], management_settings(directory))
+            path = directory / (name + '.json')
+            atomic(path, fresh)
+            output = meeting.zellij(session, 'new-tab', '--name', tab, '--cwd', fresh['project'], '--close-on-exit',
+                                    '--', sys.executable, str(SCRIPTS / 'pm_sessions.py'), '_run', name,
+                                    fresh['launch_id'], '--dir', str(directory))
+            last = (output.strip().splitlines() or [''])[-1].strip()
+            fresh['tab_id'] = int(last) if last.isdigit() else new_tab_id(session, tabs, tab)
+            if fresh['tab_id'] is None:
+                fresh['reason'] = 'zellij gave no tab id; if this role is refused later, run squad start --repair'
+            atomic(path, fresh)
+            if fresh['tab_id'] is not None:
+                tabs[fresh['tab_id']] = tab
+            if adopt:
+                (directory / 'adopt.json').unlink(missing_ok=True)
+            opened = True
+            result['roles'].append({'role': name, 'action': 'replaced' if action == 'replace' else 'opened',
+                                    'tab': tab, 'name': fresh['name'], 'resume': fresh['resume']})
+    notes += [n for n in [release_hold(config)] if n]
+    target = tab_for(config, roles[-1])
+    inside = os.environ.get('ZELLIJ') is not None
+    if background:
+        for name in before if opened else []:
+            meeting.zellij(session, 'go-to-tab-name', name)
+    elif inside and os.environ.get('ZELLIJ_SESSION_NAME') == session:
+        meeting.zellij(session, 'go-to-tab-name', target)
+    elif inside:
+        result['hint'] = ('Your conversations are in zellij session %s. Detach first (Ctrl+o, then d), '
+                          'then run: zellij attach %s' % (session, session))
+    else:
+        result['attach'] = session
+        result['trust_hint'] = not trusted(project_of(config))
+    return result
+
+
+def interactive():
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def attach(result):
+    """Put the Decider in the conversation from a plain shell; never from a script."""
+    session = result['attach']
+    if not interactive():
+        print('Your conversations are in zellij session %s. Run: zellij attach %s' % (session, session), file=sys.stderr)
+        return
+    if result.get('trust_hint'):
+        print(TRUST_HINT, file=sys.stderr)
+    sys.stderr.flush()
+    os.execvp('zellij', ['zellij', 'attach', session])
+
+
+# --- the tab's command ----------------------------------------------------------
+
+
+def run(role, launch_id, directory):
+    directory = Path(directory)
+    path = directory / (role + '.json')
+    with locked(directory):
+        record = load(directory, role)
+        if not isinstance(record, dict) or record.get('launch_id') != launch_id or record.get('status') != 'launching':
+            print('Squad: this tab belongs to an older launch of the %s session, so it closes. Run squad start.' % role)
+            return 3
+        wait = bool(record.get('wait_for')) and not trusted(record['project'])
+        record.update(pid=os.getpid(), pid_started=started(os.getpid()), status='waiting' if wait else 'running')
+        atomic(path, record)
+    if wait:
+        print('Squad: waiting for the management tab. Answer the folder trust question there first.', flush=True)
+        limit = float(os.environ.get('SQUAD_PM_TRUST_WAIT') or 1800)
+        poll = float(os.environ.get('SQUAD_PM_POLL') or 2)
+        deadline = time.monotonic() + limit
+        while not (trusted(record['project']) or ((read(record['wait_for'], {}) or {}).get('hook_seen_at'))):
+            if time.monotonic() >= deadline:
+                reason = ('gave up after %d minutes waiting for the management session to start '
+                          '(its folder trust question was not answered)' % max(1, round(limit / 60)))
+                with locked(directory):
+                    current = load(directory, role)
+                    if isinstance(current, dict) and current.get('launch_id') == launch_id:
+                        current.update(status='gave-up', reason=reason)
+                        atomic(path, current)
+                print('Squad: ' + reason + '. Run squad start again.', flush=True)
+                return 4
+            time.sleep(poll)
+        with locked(directory):
+            current = load(directory, role)
+            if not isinstance(current, dict) or current.get('launch_id') != launch_id:
+                return 3
+            current['status'] = 'running'
+            atomic(path, current)
+            record = current
+    os.chdir(record['project'])
+    os.execvpe('claude', argv(record), environment(record, os.environ))
+    return 0
+
+
+# --- the SessionStart hook -------------------------------------------------------
+
+
+def unacked(directory, role):
+    items = {}
+    try:
+        lines = (directory / 'relay.jsonl').read_text().splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict) and item.get('id'):
+            items.setdefault(item['id'], {}).update(item)
+    return sorted(i for i, item in items.items() if item.get('to') == role and not item.get('acked_at'))
+
+
+def role_line(record, directory):
+    if record['role'] == 'single':
+        return ('Squad: main Project Manager session %s, started by squad start in tab %s. Own planning and delivery; '
+                'use the project-manager skill and CLI. Preserve pause and reconcile workers before dispatch.'
+                % (record['name'], record['tab']))
+    pending = unacked(directory, record['role'])
+    return ('Squad: %s session %s; the other session is %s; briefing %s; relay: %s.'
+            % (record['role'], record['name'], record['peer'], directory / 'briefing.md',
+               ('unacked ' + ', '.join(pending)) if pending else 'nothing unacked'))
+
+
+@contextmanager
+def bounded_lock(directory, wait):
+    """The pm directory lock, or False after `wait` seconds."""
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (directory / 'lock').open('a') as f:
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    yield False
+                    return
+                time.sleep(0.05)
+        yield True
+
+
+def hook(raw):
+    role, launch = os.environ.get('SQUAD_PM_ROLE'), os.environ.get('SQUAD_PM_LAUNCH')
+    if role not in ROLES or not launch:
+        return ''
+    payload = json.loads(raw or '{}')
+    sid = payload.get('session_id') if isinstance(payload, dict) else None
+    if not sid:
+        return ''
+    directory = pm_dir(settings(os.environ.get('SQUAD_SETTINGS') or None))
+    with bounded_lock(directory, float(os.environ.get('SQUAD_PM_HOOK_LOCK_WAIT') or 5)) as got:
+        if not got:
+            return ''  # fail open: a session never waits on the launcher
+        record = load(directory, role)
+        if not isinstance(record, dict) or record.get('launch_id') != launch or record.get('session_id') != sid:
+            return ''
+        record['hook_seen_at'] = time.time()
+        record['messaging_socket'] = os.environ.get('CLAUDE_CODE_MESSAGING_SOCKET') or record.get('messaging_socket')
+        atomic(directory / (role + '.json'), record)
+    return role_line(record, directory)
+
+
+def status(config):
+    directory = pm_dir(config)
+    out = {}
+    for role in ROLES:
+        record = load(directory, role)
+        if record is not None:
+            out[role] = {'record': record, 'live': live(record)}
+    return out
+
+
+def main(args=None):
+    args = sys.argv[1:] if args is None else args
+    if args[:1] == ['_hook']:
+        try:
+            line = hook(sys.stdin.read() if not sys.stdin.isatty() else '')
+        except Exception:  # noqa: BLE001 -- the hook never fails a session
+            line = ''
+        if line:
+            print(line)
+        return 0
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest='command', required=True)
+    runner = sub.add_parser('_run')
+    runner.add_argument('role', choices=ROLES)
+    runner.add_argument('launch_id')
+    runner.add_argument('--dir')
+    begin = sub.add_parser('start')
+    begin.add_argument('--role', choices=('management', 'work', 'both'), default='both')
+    begin.add_argument('--topic', choices=('planning', 'retro', 'delivery'), default='delivery')
+    for flag in ('--background', '--repair', '--dry-run'):
+        begin.add_argument(flag, action='store_true')
+    sub.add_parser('status').add_argument('--json', action='store_true')
+    a = parser.parse_args(args)
+    config = settings(os.environ.get('SQUAD_SETTINGS_FILE') or os.environ.get('SQUAD_SETTINGS') or None)
+    if a.command == '_run':
+        return run(a.role, a.launch_id, a.dir or pm_dir(config))
+    config.setdefault('project_dir', os.environ.get('SQUAD_PROJECT_DIR') or os.getcwd())
+    config.setdefault('settings_file', os.environ.get('SQUAD_SETTINGS') or str(Path(config['project_dir']) / '.claude/squad.local.md'))
+    if a.command == 'status':
+        print(json.dumps(status(config), indent=2))
+        return 0
+    result = start(config, a.role, a.topic, a.background, a.repair, a.dry_run)
+    print(json.dumps(result, indent=2))
+    if result.get('attach'):
+        attach(result)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (ValueError, OSError, KeyError) as exc:
+        print('squad start: ' + str(exc), file=sys.stderr)
+        sys.exit(1)

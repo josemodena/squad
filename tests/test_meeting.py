@@ -194,7 +194,9 @@ class BoardChatPackagedLaunchers(unittest.TestCase):
         out=__import__('subprocess').run(['bash',str(PLUGIN/'scripts'/script),*args],cwd=self.project,
                                          env=self.env,text=True,capture_output=True)
         self.assertEqual(out.returncode,0,out.stderr)
-        return json.loads(out.stdout)['command']
+        plan=json.loads(out.stdout)
+        # start.sh goes through the launcher (one role, its argv); meeting.sh keeps its command.
+        return plan['roles'][0]['argv'] if 'roles' in plan else plan['command']
     def test_squad_start_and_the_conductor_relaunch_pass_the_packaged_rule(self):
         # conductor.sh relaunches with `start.sh delivery`; squad start runs start.sh too.
         self.assertIn('start.sh" delivery',(PLUGIN/'scripts/conductor.sh').read_text())
