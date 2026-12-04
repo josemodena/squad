@@ -277,6 +277,7 @@ class TheStopWaitsForTheDisplay(AdoptedFixture):
                                 env=self.env(board=True, SQUAD_BOARD_STOP_WAIT=str(wait)))
         stop.stdin.write(json.dumps(payload))
         stop.stdin.close()
+        stop.stdin = None  # Python 3.10 communicate() flushes a closed stdin otherwise
         time.sleep(delay)
         self.display('ANSWER: Yes, it ships on Friday.', pid='p1', board=True)
         out, _err = stop.communicate(timeout=30)
