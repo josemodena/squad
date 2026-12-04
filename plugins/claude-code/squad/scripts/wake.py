@@ -46,6 +46,8 @@ Environment, for tests:
                                  conductor_background_grace_minutes (120)
   SQUAD_USAGE_FILE               the status-line usage reading
   SQUAD_HARNESS_COMM             the harness's process name (claude)
+  SQUAD_CONDUCTOR_ALERT_TIMEOUT  seconds the alert command may take; it can
+                                 only lower the 30-second limit
 """
 import argparse
 import datetime as dt
@@ -1728,7 +1730,13 @@ def tick_once(config, args, at):
 
 # More than this many refused wakes in a row, and the owner is told, once.
 ALERT_AFTER = 2
-ALERT_TIMEOUT = 300
+# The alert command runs inside the check, so it may hold the check this long
+# at most; then its whole process group is stopped and the log says so.
+ALERT_TIMEOUT = 30
+
+
+def alert_timeout():
+    return max(0.1, min(float(ALERT_TIMEOUT), env_seconds('SQUAD_CONDUCTOR_ALERT_TIMEOUT', ALERT_TIMEOUT)))
 
 
 def refusals_path(config):
@@ -1784,15 +1792,32 @@ def send_alert(config, text):
         argv = shlex.split(command)
     except ValueError:
         return 'owner NOT alerted, because conductor_alert_command cannot be read: %s' % text
+    limit = alert_timeout()
     try:
-        out = subprocess.run(argv + [text], capture_output=True, text=True, timeout=ALERT_TIMEOUT,
-                             stdin=subprocess.DEVNULL)
+        # Its own process group, so that on expiry a child that keeps the
+        # output open (a background session, say) is stopped with it.
+        process = subprocess.Popen(argv + [text], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                   stdin=subprocess.DEVNULL, start_new_session=True)
     except (OSError, subprocess.SubprocessError) as error:
         return 'owner NOT alerted, the alert command could not run (%s): %s' % (error, text)
-    said = ' '.join((out.stdout or out.stderr or '').split())[:300]
-    if out.returncode != 0:
+    try:
+        stdout, stderr = process.communicate(timeout=limit)
+    except subprocess.TimeoutExpired:
+        for sig in (15, 9):
+            try:
+                os.killpg(process.pid, sig)
+            except OSError:
+                pass
+        try:
+            process.communicate(timeout=1)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
+        return 'owner NOT alerted, the alert command did not finish within %g seconds and was stopped: %s' % (
+            limit, text)
+    said = ' '.join((stdout or stderr or '').split())[:300]
+    if process.returncode != 0:
         return 'owner NOT alerted, the alert command failed (exit %d%s): %s' % (
-            out.returncode, ': ' + said if said else '', text)
+            process.returncode, ': ' + said if said else '', text)
     return 'owner alerted once%s: %s' % (' (' + said + ')' if said else '', text)
 
 

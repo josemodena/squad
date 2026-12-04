@@ -14,7 +14,12 @@
 #     carries the rule for it, the rule is printed here in full, again after
 #     every compaction.
 # Every other session gets nothing: a headless run, a legacy meeting, a
-# session in another tab or another zellij session.
+# session in another tab or another zellij session. When such a session
+# carries the id of one recorded earlier in the PM's tab (claude --resume in
+# another tab, outside zellij, or headless), that record is removed, so its
+# text shows and its turns are not blocked. Only a definite answer removes
+# it: a tab that could not be read (zellij failed or timed out) keeps it, so
+# a compaction in the real PM stays in board chat.
 #
 # For a board chat session it writes the mode, the resolved settings the
 # other board hooks read and the session's registration (which squad
@@ -32,19 +37,39 @@ set -uo pipefail
 input=""
 [ -t 0 ] || input="$(timeout 5 cat 2>/dev/null)" || true
 
+PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+SCRIPTS="$PLUGIN_ROOT/scripts"
+
+# forget: this session is definitely not the PM started by hand. Remove the
+# record an earlier start in the PM's tab may have left for its id: the
+# pointer and the registration it names. Then exit, with nothing printed.
+forget() {
+  local id file line=""
+  # shellcheck source=../../scripts/lib/board.sh
+  . "$SCRIPTS/lib/board.sh" 2>/dev/null || exit 0
+  id="$(board_input_sid "$input")" && [ -n "$id" ] || exit 0
+  file="$(board_sessions_dir)/$id"
+  [ -f "$file" ] || exit 0
+  { IFS= read -r line; } 2>/dev/null <"$file"
+  if [[ "$line" == /* ]] && grep -qx 'how=adopted' "$line/sessions/$id" 2>/dev/null; then
+    rm -f "$line/sessions/$id" 2>/dev/null
+  fi
+  rm -f "$file" 2>/dev/null
+  exit 0
+}
+
 state="${SQUAD_BOARD_STATE:-}"
 how=launched
 # Only an interactive main session can be the PM started by hand: not a
 # legacy meeting, not a headless run (the harness sets the entry point to
 # cli for an interactive session), not a session outside zellij.
 if [ -z "$state" ]; then
-  [ -z "${SQUAD_MEETING_ID:-}" ] && [ "${CLAUDE_CODE_ENTRYPOINT:-}" = cli ] \
-    && [ -n "${ZELLIJ_SESSION_NAME:-}" ] && [ -n "${ZELLIJ_PANE_ID:-}" ] || exit 0
+  [ -z "${SQUAD_MEETING_ID:-}" ] || exit 0
+  [ "${CLAUDE_CODE_ENTRYPOINT:-}" = cli ] && [ -n "${ZELLIJ_SESSION_NAME:-}" ] \
+    && [ -n "${ZELLIJ_PANE_ID:-}" ] || forget
   how=adopted
 fi
 
-PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
-SCRIPTS="$PLUGIN_ROOT/scripts"
 RULE="$PLUGIN_ROOT/docs/board-chat.md"
 CAP=9000          # the harness reads up to 10,000 characters of a hook's output
 SHOWN_DAYS=7
@@ -73,14 +98,17 @@ sid="$(printf '%s' "$input" | jq -r '.session_id? // "" | strings' 2>/dev/null)"
 board_safe_id "$sid" || sid=""
 
 # The tab of this pane, read from zellij (SQUAD_ZELLIJ names the command, for
-# the tests). Nothing on failure.
+# the tests), into tab. Fails when zellij gave no list of panes (it failed or
+# timed out); a list without this pane leaves tab empty and succeeds.
 pane_tab() {
-  local zellij
+  local zellij panes
   read -r -a zellij <<<"${SQUAD_ZELLIJ:-zellij}"
-  timeout 5 "${zellij[@]}" --session "$ZELLIJ_SESSION_NAME" action list-panes --json --all 2>/dev/null \
-    | jq -r --arg pane "$ZELLIJ_PANE_ID" \
+  panes="$(timeout 5 "${zellij[@]}" --session "$ZELLIJ_SESSION_NAME" action list-panes --json --all 2>/dev/null)" \
+    || return 1
+  printf '%s' "$panes" | jq -e 'type == "array"' >/dev/null 2>&1 || return 1
+  tab="$(printf '%s' "$panes" | jq -r --arg pane "$ZELLIJ_PANE_ID" \
         'first(.[]? | select((.is_plugin // false) == false and ((.id // "") | tostring) == $pane)
-               | .tab_name // empty | strings) // empty' 2>/dev/null
+               | .tab_name // empty | strings) // empty' 2>/dev/null)"
 }
 
 tab=""
@@ -88,9 +116,10 @@ if [ "$how" = adopted ]; then
   # Board chat on, the session id known, and the pane in the conductor's tab
   # of the conductor's zellij session.
   [ "$mode" = on ] && [ -n "$sid" ] && [ -n "$scratch_root" ] || exit 0
-  [ "$ZELLIJ_SESSION_NAME" = "$conductor_session" ] || exit 0
-  tab="$(pane_tab)"
-  [ -n "$tab" ] && [ "$tab" = "$conductor_tab" ] || exit 0
+  [ "$ZELLIJ_SESSION_NAME" = "$conductor_session" ] || forget
+  # A tab that could not be read is no answer: the record stays.
+  pane_tab || exit 0
+  [ -n "$tab" ] && [ "$tab" = "$conductor_tab" ] || forget
   state="$scratch_root/board-chat"
 fi
 

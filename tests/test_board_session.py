@@ -141,6 +141,64 @@ class EveryOtherSessionIsLeftAlone(AdoptedFixture):
         self.assertEqual(shown.stdout, '')
 
 
+class ARecordedSessionStartedElsewhereIsForgotten(AdoptedFixture):
+    """A session recorded in the PM's tab and later resumed somewhere that is
+    not the PM's tab: the record goes, so its text shows and its turns are
+    not blocked. A tab that could not be read keeps it, so a compaction in
+    the real PM does not drop out of board chat."""
+
+    def assert_forgotten(self, **env):
+        self.start()
+        self.assertTrue((self.pointers/'s1').exists())
+        result = self.start(source='resume', **env)
+        self.assertEqual((result.returncode, result.stdout), (0, ''), env)
+        self.assertFalse((self.pointers/'s1').exists(), env)
+        self.assertFalse((self.state/'sessions/s1').exists(), env)
+        shown = self.display('Reviewed the export branch.', mid='m9', **env)
+        self.assertFalse(self.hidden(shown), (env, shown.stdout))
+        self.hook('board-prompt.sh', {'session_id': 's1', 'prompt_id': 'p9', 'cwd': str(self.project),
+                                       'hook_event_name': 'UserPromptSubmit', 'prompt': 'Is the export on time?'},
+                  **env)
+        stop = self.hook('board-stop.sh', {'session_id': 's1', 'prompt_id': 'p9', 'hook_event_name': 'Stop',
+                                            'stop_hook_active': False, 'background_tasks': [], 'session_crons': [],
+                                            'last_assistant_message': 'Reviewed the export branch.'}, **env)
+        self.assertEqual(stop.stdout, '', env)
+
+    def test_resumed_in_another_tab(self):
+        self.assert_forgotten(ZELLIJ_PANE_ID='4')
+
+    def test_resumed_headless(self):
+        self.assert_forgotten(CLAUDE_CODE_ENTRYPOINT='sdk-cli')
+
+    def test_resumed_outside_zellij(self):
+        self.assert_forgotten(ZELLIJ_SESSION_NAME='', ZELLIJ_PANE_ID='')
+
+    def test_resumed_in_another_zellij_session(self):
+        self.assert_forgotten(ZELLIJ_SESSION_NAME='elsewhere')
+
+    def test_a_tab_that_cannot_be_read_keeps_the_record(self):
+        self.start()
+        failing = self.base/'zellij-down'
+        failing.write_text('#!/bin/sh\nexit 1\n')
+        failing.chmod(0o700)
+        again = self.start(source='compact', SQUAD_ZELLIJ=str(failing))
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual((self.pointers/'s1').read_text().strip(), str(self.state))
+        self.assertTrue((self.state/'sessions/s1').exists())
+        self.assertTrue(self.hidden(self.display('Reviewed the export branch.', mid='m9')))
+
+    def test_another_session_id_keeps_its_record(self):
+        self.start(sid='s1')
+        self.start(sid='s2', source='startup', ZELLIJ_PANE_ID='4')
+        self.assertTrue((self.pointers/'s1').exists())
+        self.assertTrue(self.hidden(self.display('Reviewed the export branch.', sid='s1', mid='m9')))
+
+
+class TheHookIsExecutable(unittest.TestCase):
+    def test_board_session_keeps_its_executable_bit(self):
+        self.assertTrue(os.access(HOOKS/'board-session.sh', os.X_OK))
+
+
 class StatusSaysWhetherTheHooksAct(AdoptedFixture):
     """A stand-in harness process (sleep, renamed by SQUAD_HARNESS_COMM) runs
     in the project; the status reads /proc for it, as for a real session."""
@@ -205,7 +263,7 @@ class TheStopWaitsForTheDisplay(AdoptedFixture):
     was still handling the last message: a shown ANSWER read as no reply, and
     the turn was continued to answer again."""
 
-    def turn_with_late_display(self, wait):
+    def turn_with_late_display(self, wait, delay=0.5):
         self.start(board=True)
         (self.state/'config').write_text('status_time=off\nquiet_days=0\nlog_days=30\nwake_marker=x\n')
         self.hook('board-prompt.sh', {'session_id': 's1', 'prompt_id': 'p1', 'cwd': str(self.project),
@@ -219,13 +277,22 @@ class TheStopWaitsForTheDisplay(AdoptedFixture):
                                 env=self.env(board=True, SQUAD_BOARD_STOP_WAIT=str(wait)))
         stop.stdin.write(json.dumps(payload))
         stop.stdin.close()
-        time.sleep(0.5)
+        time.sleep(delay)
         self.display('ANSWER: Yes, it ships on Friday.', pid='p1', board=True)
         out, _err = stop.communicate(timeout=30)
         return out
 
     def test_a_shown_answer_is_not_taken_for_no_reply(self):
         self.assertNotIn('saw no reply', self.turn_with_late_display(wait=30))
+
+    def test_the_default_wait_outlasts_the_display_hooks_time_limit(self):
+        hooks = json.loads((PLUGIN/'hooks/hooks.json').read_text())['hooks']
+        display = max(h['timeout'] for group in hooks['MessageDisplay'] for h in group['hooks'])
+        stop = [h['timeout'] for group in hooks['Stop'] for h in group['hooks'] if 'board-stop.sh' in h['command']]
+        self.assertGreater(stop[0], display + 1)
+        # A display hook that takes nearly its whole limit: the default wait
+        # (SQUAD_BOARD_STOP_WAIT empty) still sees the message as shown.
+        self.assertNotIn('saw no reply', self.turn_with_late_display(wait='', delay=display - 0.4))
 
     def test_without_the_wait_the_race_blocks_the_turn(self):
         self.assertIn('saw no reply', self.turn_with_late_display(wait=0))

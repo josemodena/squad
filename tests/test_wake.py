@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1301,11 +1302,24 @@ class TheAgentPanel(Fixture):
 
 
 ALERT_COMMAND = r"""#!/usr/bin/env python3
-import json, os, sys
+import json, os, subprocess, sys, time
 with open(os.path.join(os.environ['FAKE_DIR'], 'alerts.log'), 'a') as log:
     log.write(json.dumps(sys.argv[1:]) + '\n')
+if os.environ.get('FAKE_ALERT_SLEEP'):
+    # A child that keeps the output open, as a background session would.
+    subprocess.Popen(['sleep', os.environ['FAKE_ALERT_SLEEP']])
+    time.sleep(float(os.environ['FAKE_ALERT_SLEEP']))
 print(os.environ.get('FAKE_ALERT_SAYS', 'sent'))
 sys.exit(int(os.environ.get('FAKE_ALERT_EXIT', '0')))
+"""
+
+# The tracker example in docs/guides/claude-code.md, word for word.
+ISSUE_ALERT_EXAMPLE = """bash -c 'gh issue comment ISSUE --repo OWNER/REPO --body "@OWNER $1"' squad-alert"""
+FAKE_GH = r"""#!/usr/bin/env python3
+import json, os, sys
+with open(os.path.join(os.environ['FAKE_DIR'], 'gh.log'), 'a') as log:
+    log.write(json.dumps(sys.argv[1:]) + '\n')
+print('https://github.com/example/project/issues/7#issuecomment-1')
 """
 
 
@@ -1378,6 +1392,48 @@ class TheOwnerIsAlertedOnce(Fixture):
         self.assertIn('owner NOT alerted, because conductor_alert_command is not set', outs[2])
         log = '\n'.join(self.log_lines())
         self.assertNotIn('owner NOT alerted', log)  # the conductor writes the tick's line, not wake.py
+
+    def test_a_slow_alert_command_holds_the_check_at_most_its_limit(self):
+        self.idle_session(minutes_ago=30)
+        self.screen(OVERFULL_SCREEN)
+        self.refuse(2, self.now)
+        began = time.monotonic()
+        out = self.run_wake('tick', '--session', 'sample', '--tab', 'lead', at=self.now + 1200,
+                            FAKE_ALERT_SLEEP='20', SQUAD_CONDUCTOR_ALERT_TIMEOUT='1')
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertIn('owner NOT alerted, the alert command did not finish within 1 seconds', out)
+        self.assertEqual(len(self.alerts()), 1)
+
+    def test_the_alert_limit_is_thirty_seconds_at_most(self):
+        self.assertLessEqual(wake.ALERT_TIMEOUT, 30)
+        old = os.environ.get('SQUAD_CONDUCTOR_ALERT_TIMEOUT')
+        os.environ['SQUAD_CONDUCTOR_ALERT_TIMEOUT'] = '300'
+        try:
+            self.assertEqual(wake.alert_timeout(), 30)
+        finally:
+            if old is None:
+                del os.environ['SQUAD_CONDUCTOR_ALERT_TIMEOUT']
+            else:
+                os.environ['SQUAD_CONDUCTOR_ALERT_TIMEOUT'] = old
+
+    def test_the_documented_tracker_alert_comments_and_mentions_the_owner(self):
+        guide = (Path(__file__).resolve().parents[1] / 'docs/guides/claude-code.md').read_text()
+        self.assertIn(ISSUE_ALERT_EXAMPLE, guide)
+        bin_dir = self.base / 'bin'
+        bin_dir.mkdir()
+        (bin_dir / 'gh').write_text(FAKE_GH)
+        (bin_dir / 'gh').chmod(0o700)
+        command = ISSUE_ALERT_EXAMPLE.replace('OWNER/REPO', 'example/project').replace(
+            '@OWNER', '@sample-owner').replace('ISSUE', '7')
+        self.write_settings('conductor_alert_command: %s\n' % command)
+        self.idle_session(minutes_ago=30)
+        self.screen(OVERFULL_SCREEN)
+        outs = self.refuse(3, self.now, PATH='%s:%s' % (bin_dir, os.environ['PATH']))
+        self.assertIn('owner alerted once', outs[2])
+        calls = [json.loads(line) for line in (self.base / 'gh.log').read_text().splitlines()]
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(calls[0][:6], ['issue', 'comment', '7', '--repo', 'example/project', '--body'])
+        self.assertTrue(calls[0][6].startswith('@sample-owner Squad conductor: the session in tab lead'), calls)
 
     def test_a_dry_run_counts_nothing(self):
         self.idle_session(minutes_ago=30)

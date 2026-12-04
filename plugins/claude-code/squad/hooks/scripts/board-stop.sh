@@ -90,12 +90,15 @@ IFS=$'\x1f' read -r pid sid active <<<"$header"
 # hook is still handling the turn's last message, so the turn file does not
 # yet say it was shown, and a shown ANSWER would read as no reply at all.
 # Wait for the display hook to log the last message, a little: up to
-# SQUAD_BOARD_STOP_WAIT tenths of a second (20 by default). A message the
-# display hook never logs (it failed open) costs that wait once a turn.
+# SQUAD_BOARD_STOP_WAIT tenths of a second (35 by default: longer than the
+# display hook's own 3-second limit in hooks.json, so a slow display hook
+# cannot leave a shown ANSWER unseen; this hook's limit there is 10 seconds).
+# A message the display hook never logs (it failed open) costs that wait
+# once a turn.
 if [ -n "$last" ] && board_safe_id "$pid"; then
   want="logged=$(printf '%s' "$last" | board_text_sha 2>/dev/null)"
-  tenths="${SQUAD_BOARD_STOP_WAIT:-20}"
-  [[ "$tenths" =~ ^[0-9]{1,3}$ ]] || tenths=20
+  tenths="${SQUAD_BOARD_STOP_WAIT:-35}"
+  [[ "$tenths" =~ ^[0-9]{1,3}$ ]] || tenths=35
   while [ "$tenths" -gt 0 ] && ! grep -qxF -- "$want" "$BOARD_TURN_DIR/$pid" 2>/dev/null; do
     sleep 0.1
     tenths=$((tenths - 1))

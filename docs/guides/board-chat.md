@@ -250,12 +250,15 @@ that ended on an API error. Continuation lines are indented.
   without `setsid` it writes in place, and the record can be lost there.
 - Only the PM on Claude Code is covered: a session started with `squad start`,
   or one started by hand in the conductor's tab. A session you open elsewhere,
-  a subagent and Codex get nothing. A session already running when the plugin
+  a subagent and Codex get nothing. A session first recorded in the
+  conductor's tab and later resumed in another tab, outside zellij or
+  headless is forgotten at that start; only a tab zellij could not read
+  keeps the record. A session already running when the plugin
   is updated keeps the hooks it started with; start it again.
 - In an interactive session the harness can run the Stop hook while the
   display hook is still handling the last message. The Stop hook waits up to
-  two seconds for the display hook to log it; a shown ANSWER is not read as
-  no reply.
+  3.5 seconds, longer than the display hook's own 3-second limit, for the
+  display hook to log it; a shown ANSWER is not read as no reply.
 - The rule travels in the system prompt set at launch. Switching board chat on
   or off changes that prompt only at the next start; until then the hooks
   follow the switch and the next prompt tells the PM.

@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
-# push-alert.sh TEXT: send TEXT to the owner's phone as a Claude Code push
-# notification, for the conductor's alert (conductor_alert_command).
+# push-alert.sh TEXT: try to send TEXT to the owner's phone as a Claude Code
+# push notification, for the conductor's alert (conductor_alert_command).
+#
+# UNPROVEN: no push from this helper has been delivered yet. It depends on
+# Claude Code accepting a push from a background session, and Claude Code
+# declined in every trial because it judged the owner active. A declined push
+# means nobody is told. Pair it with an alert that does not depend on the
+# terminal (the tracker-comment example in docs/guides/claude-code.md).
 #
 # Claude Code's PushNotification tool is the only way to reach the phone, and
 # it sends only from a session with Remote Control active; a headless run
@@ -15,7 +21,9 @@
 # "Push when Claude decides" is off in /config. Those results are printed as
 # they are, with exit 1, so the conductor's log says so.
 #
-# The text must be one line of plain prose: it goes into a prompt.
+# The text must be one line of plain prose: it goes into a prompt. The
+# conductor stops an alert command after 30 seconds, so this gives up after
+# about 25: 10 to start the session, 15 for the tool's result.
 #
 # Environment:
 #   SQUAD_PROJECT_DIR   where the background session runs (the project, which
@@ -48,7 +56,7 @@ mark="$(mktemp "${TMPDIR:-$HOME/.cache}/squad-alert.XXXXXX" 2>/dev/null)" \
   || { printf 'push-alert.sh: cannot write a marker file\n' >&2; exit 1; }
 # No settings sources: no project or user hooks and plugins run in it; only
 # the push setting is given.
-out="$(timeout 60 "${claude[@]}" --bg --remote-control "$name" --model "${SQUAD_ALERT_MODEL:-haiku}" \
+out="$(timeout 10 "${claude[@]}" --bg --remote-control "$name" --model "${SQUAD_ALERT_MODEL:-haiku}" \
         --setting-sources "" --settings '{"agentPushNotifEnabled":true}' \
         --tools PushNotification --allowedTools PushNotification -- "$prompt" 2>&1)"
 id="$(printf '%s\n' "$out" | sed -n 's/.*backgrounded · \([0-9a-f][0-9a-f]*\).*/\1/p' | head -1)"
@@ -61,7 +69,7 @@ trap cleanup EXIT
 
 # The tool's result, from the session's transcript.
 result="" transcript=""
-for _ in $(seq 1 60); do
+for _ in $(seq 1 15); do
   if [ -z "$transcript" ]; then
     transcript="$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -maxdepth 2 -name '*.jsonl' -newer "$mark" \
                     -exec grep -lF -- "(Reference $name.)" {} + 2>/dev/null | head -1)"
@@ -72,10 +80,10 @@ for _ in $(seq 1 60); do
                 "$transcript" 2>/dev/null | head -1)"
     [ -n "$result" ] && break
   fi
-  sleep 2
+  sleep 1
 done
 if [ -z "$result" ]; then
-  printf 'push-alert.sh: no result from the notification tool within two minutes\n' >&2
+  printf 'push-alert.sh: no result from the notification tool within 15 seconds\n' >&2
   exit 1
 fi
 printf '%s\n' "$result"

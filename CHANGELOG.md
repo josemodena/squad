@@ -14,9 +14,14 @@ Board chat:
 - `squad board-chat status` lists every Claude Code session running in the
   project and says whether its board hooks act for it, and if not, why and how
   to start it so that they do.
-- The Stop hook waits up to two seconds for the display hook to log the turn's
-  last message. In an interactive session the two ran at once, so a shown
-  ANSWER could read as no reply and the turn was continued to answer again.
+- The Stop hook waits up to 3.5 seconds, longer than the display hook's own
+  3-second limit, for the display hook to log the turn's last message. In an
+  interactive session the two ran at once, so a shown ANSWER could read as no
+  reply and the turn was continued to answer again.
+- A session recorded in the PM's tab and later resumed in another tab,
+  outside zellij or headless loses that record at its session start, so its
+  text shows and its turns are not blocked. A tab zellij could not read keeps
+  the record, so a compaction in the PM stays in board chat.
 
 Conductor:
 
@@ -25,8 +30,13 @@ Conductor:
   wake while an agent was listed, without end.
 - After more than two refused wakes in a row the conductor alerts the owner
   once, with the reason, through `conductor_alert_command`, and not again until
-  a check refuses nothing. `scripts/push-alert.sh` sends the alert as a Claude
-  Code push notification.
+  a check refuses nothing. The command may take 30 seconds at most; then it is
+  stopped and the log says so. The Claude Code guide gives an example that
+  comments on a tracker issue with `gh` and mentions the owner, which does not
+  depend on the terminal. `scripts/push-alert.sh` tries a Claude Code push
+  notification instead, but no push from it has been delivered yet: Claude Code
+  declined every trial because it judged the owner active, and a declined push
+  means nobody is told.
 - Background tasks still due keep an idle session from being woken for
   `conductor_background_grace_minutes` (120 by default) without activity, a
   setting now, and the log line states the limit.
