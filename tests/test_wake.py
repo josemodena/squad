@@ -1474,5 +1474,57 @@ class BackgroundTasksHaveALimit(Fixture):
         self.assertEqual(len([c for c in self.typed() if 'send-keys' in c]), 1)
 
 
+class TheManagementSessionIsNeverWoken(Fixture):
+    """With two sessions, only the work session is woken; the management one is never typed into."""
+
+    def role_record(self, role, launch='launch-1', session='s1'):
+        directory = self.scratch / 'runtime/pm'
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / (role + '.json')).write_text(json.dumps(
+            {'schema': 1, 'role': role, 'launch_id': launch, 'session_id': session}))
+
+    def role_hook(self, event, at, session='s1', role='management', launch='launch-1', **fields):
+        payload = {'session_id': session, 'hook_event_name': event, 'transcript_path': str(self.transcript), **fields}
+        self.run_wake('hook', stdin=json.dumps(payload), at=at, SQUAD_PM_ROLE=role, SQUAD_PM_LAUNCH=launch)
+
+    def idle_role(self, role, minutes_ago, session='s1', launch='launch-1'):
+        start = self.now - minutes_ago * 60 - 120
+        self.role_hook('SessionStart', start, session, role, launch, source='startup')
+        self.role_hook('UserPromptSubmit', start + 10, session, role, launch, prompt='do some work')
+        self.role_hook('Stop', self.now - minutes_ago * 60, session, role, launch, background_tasks=[], session_crons=[])
+
+    def test_management_record_never_selected(self):
+        self.role_record('management')
+        self.idle_role('management', minutes_ago=200)
+        self.assertEqual(self.record()['role'], 'management')
+        out = self.tick()
+        self.assertTrue(out.startswith('skip\t'), out)
+        self.assertIn('management session', out)
+        self.assertEqual(self.typed(), [])
+        self.assertIsNone(wake.select_record({'scratch_root': str(self.scratch)}, 'sample', {'3'})[0])
+
+    def test_an_inherited_role_variable_is_an_ordinary_session(self):
+        # A session the work session starts from Bash inherits the variables, but not the session id.
+        self.role_record('management', session='another')
+        self.idle_role('management', minutes_ago=200)
+        self.assertIsNone(self.record().get('role'))
+        self.assertTrue(self.tick().startswith('wake\t'))
+
+    def test_the_work_session_is_still_woken(self):
+        self.role_record('work')
+        self.idle_role('work', minutes_ago=200, launch='launch-1')
+        self.assertEqual(self.record()['role'], 'work')
+        self.assertTrue(self.tick().startswith('wake\t'))
+
+    def test_a_limit_in_the_management_session_schedules_no_wake(self):
+        self.role_record('management')
+        self.role_hook('SessionStart', self.now - 600, source='startup')
+        self.role_hook('UserPromptSubmit', self.now - 300, prompt='work')
+        self.limit_in_transcript(self.now)
+        self.role_hook('StopFailure', self.now, error='rate_limit', last_assistant_message='API Error: Rate limit reached')
+        self.assertEqual([c for c in self.systemd() if c[0] == 'systemd-run'], [])
+        self.assertFalse((self.record().get('scheduled') or {}).get('at'))
+
+
 if __name__ == '__main__':
     unittest.main()

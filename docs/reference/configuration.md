@@ -182,6 +182,18 @@ never because a tab has its name; its tab is looked up by `tab_id`.
 - `squad start` releases a conductor hold that `squad stop` set and prints any other
   hold still in force.
 
+The conductor with `pm_sessions: two` watches and wakes only the work session.
+The work session is alive while its record's process runs; the conductor reads
+that record, not a tab name, and takes the zellij session from it. A hold skips
+everything, restores included. With the work session alive and the management
+session's process gone, it reopens management in the background, resumed and with
+no prompt, so the restore costs no turn; a management record with no conversation
+to resume is left for `squad start`. With the work session dead, the usual start
+gates (quota, hand-over) apply and the launcher reopens both roles with
+`--background`; after a reboot it brings the zellij session back first. A launch
+younger than five minutes is left to finish. A usage limit in the management
+session schedules no wake: what was sent to it then stays unacked in the relay.
+
 ### Hooks and the relay
 
 - SessionStart (start, resume, clear, compaction) prints one line for a launched
