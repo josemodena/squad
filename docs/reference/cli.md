@@ -22,17 +22,18 @@ its location does not identify the harness.
 | `squad relay add --to management\|work --kind K --file F` | Claude Code, two sessions: write a message to the relay before sending it; prints its id |
 | `squad relay sent ID --result delivered\|failed`, `squad relay seen ID` (before acting: `new`, exit 0, the first time; `seen`, exit 3, for a repeat), `squad relay ack ID`, `squad relay list [--to R] [--unacked] [--json]` | Claude Code: record a send, acknowledge after acting (a second ack is a duplicate and writes nothing), list items |
 | `squad alert --file F [--issue N]` | Claude Code: post the alert text as a comment on the running sprint issue (the management session's fallback when a push is not sent); refuses a public repository unless `alert_public_repository: allow` |
+| `squad stop [--force]` | Claude Code: set the conductor hold, then close the Project Manager tabs by id; refused while the work session runs a turn, has a background agent due or has no activity record, unless `--force`; refused even with `--force` while the management session runs a turn. A refused stop keeps the hold until `squad start`. The conversations stay resumable; `squad start` resumes them and releases that hold |
 | `squad board-chat on\|off\|status` | Claude Code: switch board chat for the main PM, or show its setting and work log |
 | `squad log [--since 2h] [--shown] [--day YYYY-MM-DD]` | Claude Code: print the board chat work log as plain text; today by default |
 | `squad --help`, `squad --version` | Help/version without settings or authentication |
 | `squad --harness codex doctor` | Read-only prerequisite checks; no agent calls |
-| `squad doctor --offline` | Skip the GitHub authentication check |
+| `squad doctor --offline` | Skip the GitHub authentication check. Claude Code also checks `claude` >= 2.1.236, that zellij `new-tab` takes a command, bypass acceptance for `work_permission_mode`, and with `pm_sessions: two`: no project, local or managed `crossSessionInbound: refuse`, distinct names, each role's record, and no conversation started by hand in a role's tab |
 | `squad doctor --recovery` | Also check systemd and Go/Zellij prerequisites |
 | `squad init check` | Inspect existing project provisioning |
 | `squad init apply` | Create missing tracking/configured template resources |
 | `squad init create-board "TITLE"` | Create a GitHub Project using configured ownership |
 | `squad board [--fresh]` | Human-readable board with reported cache age |
-| `squad status` / `squad recover` | JSON recovery summary and effective policy |
+| `squad status` / `squad recover` | JSON recovery summary and effective policy; Claude Code `status` also prints, on stderr, one line per Project Manager role: tab, name, live or dead, idle or busy, last turn, unacked relay items, Remote Control |
 | `squad ready [--fresh]`, `squad next [--fresh]` | Shared board reads; current local ownership and quota checks |
 | `squad fields ISSUE --file FILE` | One backed-up, verified group of field changes |
 | `squad api-status` | Local request counters, budgets and cooldowns |

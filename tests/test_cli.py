@@ -3,8 +3,13 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_conductor import SHORT  # noqa: E402
+from test_pm_sessions import DEAD_PID, FAKE_CLAUDE, FAKE_ZELLIJ, own_start  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -114,6 +119,222 @@ class CLI(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stderr)
         calls=[json.loads(line) for line in log.read_text().splitlines()]
         self.assertEqual(calls, [['plugin','marketplace','add',str(ROOT)],['plugin','add','squad@squad'],['plugin','marketplace','add',str(ROOT)],['plugin','install','squad@squad','--scope','user']])
+
+class TheProjectManagerSessions(unittest.TestCase):
+    """squad stop, the hold squad start releases, the status lines and the doctor's checks (Claude Code)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = self.base = Path(self.tmp.name)
+        self.project = base / 'project'
+        (self.project / '.claude').mkdir(parents=True)
+        (base / 'home').mkdir()
+        self.bin = base / 'bin'
+        self.bin.mkdir()
+        self.claude_version = '2.1.336 (Claude Code)'
+        for name, body in (('zellij', SHORT + FAKE_ZELLIJ), ('claude', FAKE_CLAUDE)):
+            (self.bin / name).write_text('#!' + sys.executable + '\n' + body)
+            (self.bin / name).chmod(0o755)
+        self.scratch = base / 'scratch'
+        self.pm = self.scratch / 'runtime/pm'
+        self.pm.mkdir(parents=True)
+        self.log = base / 'fake.log'
+        self.log.touch()
+        self.settings('two')
+        self.zellij([{'id': 0, 'name': 'Tab #1', 'pane': 0}, {'id': 5, 'name': 'lead', 'pane': 105},
+                     {'id': 6, 'name': 'board', 'pane': 106}])
+
+    def settings(self, mode, extra=''):
+        (self.project / '.claude/squad.local.md').write_text(
+            '---\nrepository: example/demo\nscratch_root: %s\nconductor_tab: lead\nconductor_session: claude\n'
+            'pm_sessions: %s\nproject_manager_model: opus\n%s---\n' % (self.scratch, mode, extra))
+
+    def zellij(self, tabs):
+        (self.base / 'zellij.json').write_text(json.dumps({'sessions': {'claude': {'tabs': tabs, 'clients': []}},
+                                                           'next': 20}))
+
+    def tabs(self):
+        return [t['name'] for t in json.loads((self.base / 'zellij.json').read_text())['sessions']['claude']['tabs']]
+
+    def role(self, role, live, tab_id, **values):
+        sid = {'work': 'w-1', 'management': 'm-1', 'single': 's-1'}[role]
+        record = {'schema': 1, 'role': role, 'launch_id': 'old', 'session_id': sid, 'name': 'demo-' + role,
+                  'tab': 'board' if role == 'management' else 'lead', 'tab_id': tab_id, 'zellij_session': 'claude',
+                  'project': str(self.project), 'status': 'running', 'started_at': 1.0, 'hook_seen_at': 2.0,
+                  'pid': os.getpid() if live else DEAD_PID, 'pid_started': own_start() if live else '1',
+                  'remote_control': role == 'management'}
+        record.update(values)
+        (self.pm / (role + '.json')).write_text(json.dumps(record))
+
+    def activity(self, sid, pane, **values):
+        directory = self.scratch / 'conductor-sessions'
+        directory.mkdir(parents=True, exist_ok=True)
+        record = {'session_id': sid, 'zellij_session': 'claude', 'zellij_pane': str(pane), 'harness_pid': os.getpid(),
+                  'harness_started': own_start(), 'started_at': 100.0, 'last_prompt_at': 110.0, 'last_stop_at': 120.0}
+        record.update(values)
+        (directory / (sid + '.json')).write_text(json.dumps(record))
+
+    def squad(self, *args):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('SQUAD_', 'CLAUDE', 'ZELLIJ'))}
+        env.update(PATH=str(self.bin) + os.pathsep + env['PATH'], HOME=str(self.base / 'home'),
+                   FAKE_LOG=str(self.log), FAKE_ZELLIJ_STATE=str(self.base / 'zellij.json'),
+                   FAKE_CLAUDE_VERSION=self.claude_version)
+        return subprocess.run([str(ROOT / 'bin/squad'), '--harness', 'claude-code', *args], cwd=self.project,
+                              env=env, capture_output=True, text=True, timeout=120)
+
+    def hold(self):
+        path = self.scratch / 'conductor.hold'
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def doctor_lines(self, needle):
+        result = self.squad('doctor', '--offline')
+        return [line for line in result.stdout.splitlines() if needle in line], result
+
+    def test_stop_refuses_while_agent_pending(self):
+        self.role('work', True, 5)
+        self.role('management', True, 6)
+        self.activity('w-1', 105, pending_background=1)
+        result = self.squad('stop')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('1 background task(s)', result.stdout)
+        self.assertEqual(self.tabs(), ['Tab #1', 'lead', 'board'])
+        self.assertEqual(self.hold()['set_by'], 'squad-stop')
+        result = self.squad('stop', '--force')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.tabs(), ['Tab #1'])
+
+    def test_stop_sets_hold_start_releases_it(self):
+        self.role('work', True, 5)
+        self.role('management', True, 6)
+        self.activity('w-1', 105, pending_background=0, pending_crons=0)
+        result = self.squad('stop')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.tabs(), ['Tab #1'])
+        self.assertEqual(self.hold()['set_by'], 'squad-stop')
+        for role in ('work', 'management'):
+            record = json.loads((self.pm / (role + '.json')).read_text())
+            record.update(pid=DEAD_PID, pid_started='1')   # the closed tab ended its process
+            (self.pm / (role + '.json')).write_text(json.dumps(record))
+        result = self.squad('start', '--background')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Released the conductor hold that squad stop set.', result.stdout)
+        self.assertIsNone(self.hold())
+        self.assertEqual(sorted(self.tabs()), ['Tab #1', 'board', 'lead'])
+
+    def test_start_prints_foreign_hold(self):
+        self.zellij([{'id': 0, 'name': 'Tab #1', 'pane': 0}])
+        self.assertEqual(self.squad('hold', 'the decider is away').returncode, 0)
+        result = self.squad('start', '--background')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('The conductor hold is still in force: the decider is away', result.stdout)
+        self.assertEqual(self.hold()['reason'], 'the decider is away')
+
+    def test_status_shows_both_roles(self):
+        self.role('work', True, 5)
+        self.role('management', False, 6)
+        self.activity('w-1', 105)
+        result = self.squad('status')
+        lines = result.stderr.splitlines()
+        work = next(line for line in lines if line.startswith('work:'))
+        management = next(line for line in lines if line.startswith('management:'))
+        for text in ('tab lead', 'name demo-work', 'live', 'idle', 'last turn 1970-01-01 00:02 UTC',
+                     'relay nothing unacked', 'Remote Control off'):
+            self.assertIn(text, work)
+        for text in ('tab board', 'dead', 'Remote Control on'):
+            self.assertIn(text, management)
+
+    def test_status_lists_the_unacked_relay_items(self):
+        self.role('work', True, 5)
+        self.role('management', True, 6)
+        (self.base / 'msg').write_text('a decision is needed')
+        added = self.squad('relay', 'add', '--to', 'management', '--kind', 'decision', '--file', str(self.base / 'msg'))
+        self.assertEqual(added.returncode, 0, added.stdout + added.stderr)
+        rid = added.stdout.strip()
+        lines = self.squad('status').stderr.splitlines()
+        management = next(line for line in lines if line.startswith('management:'))
+        work = next(line for line in lines if line.startswith('work:'))
+        self.assertIn('relay unacked ' + rid, management)
+        self.assertIn('relay nothing unacked', work)
+
+    def test_doctor_flags_refuse_inbound(self):
+        (self.project / '.claude/settings.json').write_text(json.dumps({'crossSessionInbound': 'refuse'}))
+        [line], result = self.doctor_lines('messages between the two sessions')
+        self.assertTrue(line.startswith('FAIL'), line)
+        self.assertIn('.claude/settings.json', line)
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_doctor_flags_old_claude(self):
+        self.claude_version = '2.1.200 (Claude Code)'
+        [line], result = self.doctor_lines('Claude Code >= 2.1.236')
+        self.assertTrue(line.startswith('FAIL'), line)
+        self.assertIn('claude update', line)
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_doctor_flags_hand_started_role(self):
+        self.role('work', True, 5)
+        self.activity('w-1', 105)
+        self.activity('by-hand', 106)   # a conversation in the board tab that the launcher never started
+        [line], result = self.doctor_lines('started by hand')
+        self.assertTrue(line.startswith('FAIL'), line)
+        self.assertIn('tab board', line)
+        self.assertIn('/exit', line)
+
+    def test_doctor_flags_unaccepted_bypass(self):
+        self.settings('two', 'work_permission_mode: bypassPermissions\n')
+        [line], result = self.doctor_lines('bypass')
+        self.assertTrue(line.startswith('FAIL'), line)
+        self.assertIn('claude --permission-mode bypassPermissions', line)
+        (self.base / 'home/.claude').mkdir()
+        (self.base / 'home/.claude/settings.json').write_text(json.dumps({'skipDangerousModePermissionPrompt': True}))
+        [line], _ = self.doctor_lines('bypass')
+        self.assertTrue(line.startswith('OK'), line)
+
+    def test_stop_refuses_when_the_work_session_has_no_activity_record(self):
+        self.role('work', True, 5)
+        self.role('management', True, 6)
+        result = self.squad('stop')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('the work session has no activity record', result.stdout)
+        self.assertEqual(self.tabs(), ['Tab #1', 'lead', 'board'])
+
+    def test_a_refused_stop_says_the_conductor_stays_held(self):
+        self.role('work', True, 5)
+        self.activity('w-1', 105, pending_background=1)
+        result = self.squad('stop')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('The conductor stays held until squad start', result.stdout)
+
+    def test_force_does_not_cut_a_turn_running_in_management(self):
+        self.role('work', True, 5)
+        self.role('management', True, 6)
+        self.activity('w-1', 105, pending_background=1)
+        at = __import__('time').time()
+        self.activity('m-1', 106, last_prompt_at=at - 30, last_stop_at=at - 600, last_activity_at=at - 30)
+        for args in (('stop',), ('stop', '--force')):
+            with self.subTest(args=args):
+                result = self.squad(*args)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('the management session: a turn is running', result.stdout)
+                self.assertEqual(self.tabs(), ['Tab #1', 'lead', 'board'])
+        self.activity('m-1', 106, last_prompt_at=at - 900, last_stop_at=at - 600)
+        result = self.squad('stop', '--force')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.tabs(), ['Tab #1'])
+
+    def test_doctor_flags_a_project_refuse_behind_a_local_accept(self):
+        (self.project / '.claude/settings.local.json').write_text(json.dumps({'crossSessionInbound': 'accept'}))
+        (self.project / '.claude/settings.json').write_text(json.dumps({'crossSessionInbound': 'refuse'}))
+        [line], result = self.doctor_lines('messages between the two sessions')
+        self.assertTrue(line.startswith('FAIL'), line)
+        self.assertIn('.claude/settings.json', line)
+
+    def test_stop_is_claude_code_only(self):
+        result = subprocess.run([str(ROOT / 'bin/squad'), '--harness', 'codex', 'stop'], cwd=self.project,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('only for Claude Code', result.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

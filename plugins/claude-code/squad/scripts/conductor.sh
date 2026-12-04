@@ -6,7 +6,8 @@
 # when all of these are true:
 #
 #   1. no session is alive: the terminal multiplexer holds no tab of the Chief
-#      of Staff's name;
+#      of Staff's name (with pm_sessions: two, the work session's record names
+#      no running process);
 #   2. the quota command says "run";
 #   3. the newest hand-over comment on the current sprint issue lists a next
 #      action, which means anything other than the default "nothing recorded"
@@ -111,12 +112,14 @@ log() {
 skip() { log skip "$1"; exit 0; }
 
 # wake.py prints one line, "<outcome><TAB><reason>". Log it as it is.
+# An optional third argument goes in front of the reason, so the run still
+# writes one line.
 log_wake_line() {
   local line="$1" outcome reason
   outcome="${line%%$'\t'*}"
   reason="${line#*$'\t'}"
-  [ -n "$outcome" ] && [ "$outcome" != "$line" ] || { log skip "$2"; return; }
-  log "$outcome" "$reason"
+  [ -n "$outcome" ] && [ "$outcome" != "$line" ] || { log skip "${3:+$3; }$2"; return; }
+  log "$outcome" "${3:+$3; }$reason"
 }
 
 # --- one run at a time ------------------------------------------------------
@@ -143,8 +146,42 @@ if [ -n "$scheduled" ]; then
   exit 0
 fi
 
+# --- 0. the Project Manager's records ----------------------------------------
+
+# The launcher records each role it opens. The session the work runs in comes
+# from that record. With pm_sessions: two, a session is alive while the
+# process its record names runs, never because a tab has its name: after a
+# reboot the tabs come back with no process in them. Only the work session is
+# woken; a lost management session is reopened, resumed, at no cost of a turn.
+extra=()
+[ "$dry_run" -eq 0 ] || extra=(--dry-run)
+pm_line="$(SQUAD_SETTINGS="$SQUAD_SETTINGS_FILE" SQUAD_PROJECT_DIR="$(squad_project_dir)" \
+  python3 "$SCRIPT_DIR/pm_cli.py" conductor-check "${extra[@]}" 2>/dev/null)"
+[ -n "$pm_line" ] || skip "the Project Manager's records could not be read (pm_cli.py conductor-check failed)"
+IFS=$'\x1f' read -r PM_MODE pm_state pm_session pm_tab pm_note <<<"$pm_line"
+[ -z "$pm_session" ] || SESSION="$pm_session"
+
+if [ "$PM_MODE" = two ]; then
+  case "$pm_state" in
+    skip) skip "$pm_note" ;;
+    alive)
+      TAB="$pm_tab"
+      now="$(date -u +%s)"
+      first_seen="$(cat "$ALIVE_SINCE" 2>/dev/null || true)"
+      case "$first_seen" in
+        (*[!0-9]*|'') first_seen="$now"; printf '%s\n' "$now" >"$ALIVE_SINCE" ;;
+      esac
+      age=$(( now - first_seen ))
+      line="$(python3 "$WAKE" tick --session "$SESSION" --tab "$TAB" --alive-for "$age" "${extra[@]}" 2>/dev/null)"
+      log_wake_line "$line" "work session alive in tab '$TAB' of session '$SESSION'; wake.py could not decide" "$pm_note"
+      exit 0 ;;
+    *) rm -f "$ALIVE_SINCE" 2>/dev/null || true ;;
+  esac
+fi
+
 # --- 1. is a session already alive? ----------------------------------------
 
+[ "$PM_MODE" = two ] || {
 command -v zellij >/dev/null 2>&1 || squad_die "zellij is not on PATH, so no session can be started."
 
 # The query's output and its exit status are read separately, because a
@@ -211,6 +248,7 @@ if session_exists && tab_alive; then
 else
   rm -f "$ALIVE_SINCE" 2>/dev/null || true
 fi
+}
 
 # --- 2. was one started a moment ago? --------------------------------------
 
@@ -318,7 +356,9 @@ if [ "$dry_run" -eq 1 ]; then
   exit 0
 fi
 
-if ! session_exists; then
+# With two sessions the launcher brings back or creates the zellij session
+# itself, so that it knows the tabs it finds are the resurrected ones.
+if [ "$PM_MODE" != two ] && ! session_exists; then
   # After a reboot there is no session to open a tab in. Creating a detached
   # one is safe: it never touches a session that is already there.
   zellij attach --create-background "$SESSION" >/dev/null 2>&1 || true
@@ -332,9 +372,10 @@ fi
 
 date -u +%s >"$STAMP"
 
-# Use exactly the same project-scoped PM record as an interactive squad start.
-# The launcher focuses a live tab or resumes its captured native session.
-if result="$(SQUAD_MEETING_ZELLIJ_SESSION="$SESSION" bash "$SCRIPT_DIR/start.sh" delivery 2>&1)"; then
+# Use exactly the same project-scoped PM records as an interactive squad start.
+# --background: the conductor never focuses a tab or attaches a client, and a
+# client the new tab moves is put back on the tab it was on.
+if result="$(SQUAD_MEETING_ZELLIJ_SESSION="$SESSION" bash "$SCRIPT_DIR/start.sh" delivery --background 2>&1)"; then
   log started "${created:-}$result"
 else
   log failed "${created:-}$result"

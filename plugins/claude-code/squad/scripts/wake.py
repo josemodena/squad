@@ -43,7 +43,7 @@ Environment, for tests:
   SQUAD_CONDUCTOR_STALE_TURN     seconds of silence after which a running turn
                                  is presumed interrupted (5400)
   SQUAD_CONDUCTOR_PENDING_GRACE  seconds background tasks are waited for, over
-                                 conductor_background_grace_minutes (120)
+                                 conductor_background_grace_minutes (45)
   SQUAD_USAGE_FILE               the status-line usage reading
   SQUAD_HARNESS_COMM             the harness's process name (claude)
   SQUAD_CONDUCTOR_ALERT_TIMEOUT  seconds the alert command may take; it can
@@ -939,9 +939,14 @@ def apply_event(record, event, at):
 
 
 def turn_boundary(config, record, event, at):
-    """At the end of a turn or of an agent: look for a usage limit."""
+    """At the end of a turn or of an agent: look for a usage limit.
+
+    The management session is never woken, so a limit there schedules
+    nothing: a message delivered during it stays unacked in the relay and is
+    sent again by the work session.
+    """
     name = event.get('hook_event_name', '')
-    if name not in ('Stop', 'StopFailure', 'SubagentStop'):
+    if name not in ('Stop', 'StopFailure', 'SubagentStop') or record.get('role') == 'management':
         return None
     limit = find_limit(config, event, record, at)
     record['limit_scan_at'] = at
@@ -953,6 +958,37 @@ def turn_boundary(config, record, event, at):
         # again: the repeats are over.
         record['limit_wakes'] = 0
     return None
+
+
+def pm_dir(config):
+    """<runtime>/pm, where the Project Manager launcher keeps one record per role."""
+    runtime = config.get('runtime_dir') or str(config.get('scratch_root') or '~/.cache/squad-scratch') + '/runtime'
+    return Path(os.path.expanduser(runtime)) / 'pm'
+
+
+def pm_record(config, role):
+    record = read_json(pm_dir(config) / (role + '.json'))
+    return record if isinstance(record, dict) else None
+
+
+def pm_role(config, session_id):
+    """The launcher's role for this session, or None.
+
+    Only an exact match counts: the role and launch the launcher set in the
+    environment, and the session id its record holds. A session started from
+    inside a role session inherits the variables but has another session id.
+    """
+    role, launch = os.environ.get('SQUAD_PM_ROLE'), os.environ.get('SQUAD_PM_LAUNCH')
+    if role not in ('management', 'work', 'single') or not launch:
+        return None
+    record = pm_record(config, role) or {}
+    return role if record.get('launch_id') == launch and record.get('session_id') == session_id else None
+
+
+def work_session(config):
+    """The zellij session the work (or single) role runs in, from its record; else conductor_session."""
+    role = 'work' if str(config.get('pm_sessions') or '').strip().lower() == 'two' else 'single'
+    return (pm_record(config, role) or {}).get('zellij_session') or conductor_session(config)
 
 
 def cmd_hook(_args):
@@ -980,6 +1016,18 @@ def cmd_hook(_args):
                       'zellij_session': os.environ.get('ZELLIJ_SESSION_NAME', ''),
                       'zellij_pane': os.environ.get('ZELLIJ_PANE_ID', ''),
                       'harness_pid': pid, 'harness_started': started}
+        elif event.get('hook_event_name') == 'SessionStart':
+            # --resume keeps the session id, so a resumed session runs in a new
+            # pane under a new process. Without this the conductor looks for it
+            # in the old pane and never wakes it. The role stays as recorded.
+            if os.environ.get('ZELLIJ_PANE_ID'):
+                record['zellij_session'] = os.environ.get('ZELLIJ_SESSION_NAME', '')
+                record['zellij_pane'] = os.environ['ZELLIJ_PANE_ID']
+            pid, started = harness_process()
+            if pid:
+                record['harness_pid'], record['harness_started'] = pid, started
+        if 'role' not in record:
+            record['role'] = pm_role(config, session_id)
         apply_event(record, event, at)
         try:
             line = turn_boundary(config, record, event, at)
@@ -1453,6 +1501,9 @@ def select_record(config, session, pane_ids):
     if not records:
         return None, 'no activity record for the pane: the hooks of Squad 0.8.0 or later have not run in it yet'
     newest = max(records, key=lambda r: (r.get('started_at') or r.get('created_at') or 0, r.get('updated_at') or 0))
+    if newest.get('role') == 'management':
+        # Defence in depth: the management session is never typed into.
+        return None, 'the pane holds the management session, which the conductor never wakes'
     if newest.get('ended_at'):
         return None, 'the newest activity record for the pane is of a session that ended at %s' % stamp(newest['ended_at'])
     if not newest.get('harness_pid'):
@@ -1558,7 +1609,7 @@ def preflight(config, session, tab, at, alive_for=None):
 def fire(config, session_id, dry_run=False, at=None):
     """The one wake after a usage-limit reset. Returns (outcome, reason)."""
     at = now() if at is None else at
-    session, tab = conductor_session(config), conductor_tab(config)
+    session, tab = work_session(config), conductor_tab(config)
     checked = preflight(config, session, tab, at)
     if len(checked) == 2:
         outcome, reason = checked
@@ -1617,13 +1668,13 @@ def current_wakes(config, record):
     return wakes
 
 
-DEFAULT_BACKGROUND_GRACE_MINUTES = 120
+DEFAULT_BACKGROUND_GRACE_MINUTES = 45
 
 
 def background_grace(config):
     """Seconds that background tasks or wake-ups still due keep an idle
     session counted as alive with no activity at all: the setting
-    conductor_background_grace_minutes (120 by default), or, for tests,
+    conductor_background_grace_minutes (45 by default), or, for tests,
     SQUAD_CONDUCTOR_PENDING_GRACE in seconds. Past it the session is woken
     as any idle one is: an agent that stopped without reporting back must
     not hold the wake for ever."""

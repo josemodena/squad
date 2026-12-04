@@ -27,7 +27,7 @@ It never needs secrets in this file.
 | `decider`, `decider_label` | Human decision owner and decision-only work label |
 | `conductor_session`, `conductor_command` | Harness-specific external recovery settings |
 | `conductor_tab` | Claude Code: the zellij tab the conductor watches; default the Chief of Staff's name as a slug |
-| `conductor_wake`, `conductor_wake_after_minutes`, `conductor_wake_after_reset_minutes`, `conductor_wake_limit_repeats`, `conductor_wake_message`, `conductor_background_grace_minutes`, `conductor_alert_command` | Claude Code: waking an idle session (defaults `on`, `[15, 30, 60, 120]`, `2`, `3`, the plugin's text, `120`, none; an alert command may run 30 seconds at most, and the push helper's delivery is unproven, so prefer the guide's tracker-comment example); see [the Claude Code guide](../guides/claude-code.md#wake-an-idle-session) |
+| `conductor_wake`, `conductor_wake_after_minutes`, `conductor_wake_after_reset_minutes`, `conductor_wake_limit_repeats`, `conductor_wake_message`, `conductor_background_grace_minutes`, `conductor_alert_command` | Claude Code: waking an idle session (defaults `on`, `[15, 30, 60, 120]`, `2`, `3`, the plugin's text, `45`, none; an alert command may run 30 seconds at most, and the push helper's delivery is unproven, so prefer the guide's tracker-comment example); see [the Claude Code guide](../guides/claude-code.md#wake-an-idle-session) |
 | `board_chat` | Claude Code: `on` makes the main PM session show only messages that open with a label and keep the rest in a work log; default `off`, so an upgrade changes nothing; `/squad:init` proposes `on` for a new project. Needs `jq` and `flock`. See [board chat](../guides/board-chat.md) |
 | `board_status_time` | Claude Code, board chat: local time after which the end-of-day STATUS is asked on working days with activity; default `17:30`; `off` disables it |
 | `board_quiet_days` | Claude Code, board chat: working days with activity and nothing shown before a one-line on-track STATUS is asked; default `2` |
@@ -181,6 +181,22 @@ never because a tab has its name; its tab is looked up by `tab_id`.
   session; from another zellij session it says how to detach first.
 - `squad start` releases a conductor hold that `squad stop` set and prints any other
   hold still in force.
+
+The conductor with `pm_sessions: two` watches and wakes only the work session.
+The work session is alive while its record's process runs; the conductor reads
+that record, not a tab name, and takes the zellij session from it. A hold skips
+everything, restores included. With the work session alive and the management
+session's process gone, it reopens management in the background, resumed and with
+no prompt, so the restore costs no turn; a management record with no conversation
+to resume is left for `squad start`. With the work session dead, the usual start
+gates (quota, hand-over) apply and the launcher reopens both roles with
+`--background`; after a reboot it brings the zellij session back first. A launch
+younger than five minutes is left to finish. A usage limit in the management
+session schedules no wake: what was sent to it then stays unacked in the relay.
+A management session closed on purpose comes back too: after `/exit` there, the
+next tick reopens it. To keep it closed, run `squad stop`, which holds the
+conductor until `squad start`. With no `conductor_session` in the file, the
+restore and the start open in the zellij session the records name.
 
 ### Hooks and the relay
 
