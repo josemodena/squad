@@ -18,7 +18,8 @@ set -uo pipefail
 [ -t 0 ] || timeout 5 cat >/dev/null 2>&1 || true
 
 # A meeting neither renames the Administrator tab nor posts its handover/commits its files.
-if [ -n "${SQUAD_MEETING_ID:-}" ]; then
+# A role squad start launched never renamed its tab, so there is nothing to undo.
+if [ -n "${SQUAD_MEETING_ID:-}" ] || [ -n "${SQUAD_PM_ROLE:-}" ]; then
   :
   exit 0
 fi

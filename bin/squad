@@ -15,6 +15,8 @@ HELP = '''Usage: squad [--harness codex|claude-code] [--project DIR] COMMAND [AR
 
 Start here:
   start [planning|retro|delivery] Open or focus your main Project Manager session
+  start ... --background          Claude Code: open without focusing or attaching
+  start ... --repair              Claude Code: close extra tabs of a role, then start
   doctor [--offline] [--recovery]  Check tools, configuration and GitHub login
   init check|apply|create-board   Inspect or provision project tracking
   board                          Show the GitHub Project board

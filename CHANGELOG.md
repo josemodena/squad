@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+Claude Code, the Project Manager launcher (first part of two conversations):
+
+- `squad start` opens the Project Manager through a new launcher with one
+  record per role. A role is live while its recorded process runs, not because
+  a tab has its name, so after a crash or a reboot its tab is closed and the
+  conversation resumed with no question asked.
+- New setting `pm_sessions`. The default, `one`, keeps a single Project Manager,
+  now in `conductor_tab`, where the conductor watches and wakes it. The 0.9.1
+  `squad start` tab was never woken. `two` (not the default yet) adds a
+  management session in `management_tab` for the Decider; the hooks, the relay
+  and the conductor changes it needs follow.
+- New flags `--background` (never focus or attach) and `--repair` (close extra
+  tabs of a role by id). A 0.9.1 Project Manager is adopted after one `/exit`.
+
 ## 0.9.1 — 2026-12-04
 
 Board chat:

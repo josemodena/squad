@@ -445,6 +445,10 @@ printf 'zellij %s\n' "$*" >> "$FAKE_ZELLIJ_LOG"
 args="$*"
 case "$args" in
   *"new-tab --help"*) printf "INITIAL_COMMAND\n" ;;
+  # The Project Manager launcher reads panes and clients and gets a tab id back.
+  *"list-panes --json"*) printf '[]\n' ;;
+  *"list-clients"*) printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n' ;;
+  *"action new-tab "*) printf '7\n' ;;
   *"list-sessions"*)
     if [ -n "${FAKE_ZELLIJ_LIST_FAILS:-}" ]; then
       printf '%s' "${FAKE_ZELLIJ_LIST_OUTPUT:-}"
@@ -462,7 +466,7 @@ esac
 exit 0
 FAKE
 chmod +x "$WORK/bin/zellij"
-printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/claude"
+printf '#!/bin/sh\n[ "${1:-}" != --version ] || echo "2.1.336 (Claude Code)"\nexit 0\n' > "$WORK/bin/claude"
 chmod +x "$WORK/bin/claude"
 
 export FAKE_ZELLIJ_LOG="$WORK/zellij.log"
@@ -472,7 +476,7 @@ mkdir -p "$CONDUCTOR_STATE"
 
 conductor() {
   # Each fixture simulates a new terminal session after prior work ended.
-  rm -rf "$CONDUCTOR_STATE/runtime/meetings"
+  rm -rf "$CONDUCTOR_STATE/runtime/meetings" "$CONDUCTOR_STATE/runtime/pm"
   : > "$CONDUCTOR_LOG"
   : > "$FAKE_ZELLIJ_LOG"
   (
@@ -607,13 +611,13 @@ if date -u -d '@0' '+%Y' >/dev/null 2>&1; then
   printf '%s\n' "$(( $(date -u +%s) - 4000 ))" > "$CONDUCTOR_STATE/conductor.started"
   out="$(conductor env SQUAD_CONDUCTOR_QUOTA=run \
     SQUAD_CONDUCTOR_HANDOVER="$(handover_written 5000)")"
-  check_contains "conductor: the backoff ends after an hour" "$out" '"action": "launched"'
+  check_contains "conductor: the backoff ends after an hour" "$out" '"action": "opened"'
 
   # A hand-over written since the last start clears it at once.
   date -u +%s > "$CONDUCTOR_STATE/conductor.started"
   out="$(conductor env SQUAD_CONDUCTOR_QUOTA=run \
     SQUAD_CONDUCTOR_HANDOVER="$(handover_written -120)")"
-  check_contains "conductor: a newer hand-over clears the backoff" "$out" '"action": "launched"'
+  check_contains "conductor: a newer hand-over clears the backoff" "$out" '"action": "opened"'
   rm -f "$CONDUCTOR_STATE/conductor.started"
 else
   printf 'skip  conductor: restart backoff parsing requires GNU date (Linux runtime target)\n'
@@ -621,11 +625,11 @@ fi
 
 out="$(conductor env SQUAD_CONDUCTOR_QUOTA=run \
   SQUAD_CONDUCTOR_HANDOVER="$(handover_with 'do a thing')")"
-check_contains "conductor: otherwise it starts a session" "$out" '"action": "launched"'
-check_contains "conductor: selects PM model" "$out" '"model": "fable"'
+check_contains "conductor: otherwise it starts a session" "$out" '"action": "opened"'
+check_contains "conductor: selects PM model" "$(cat "$CONDUCTOR_STATE/runtime/pm/single.json")" '"model": "fable"'
 zlog="$(cat "$FAKE_ZELLIJ_LOG")"
-check_contains "conductor: it opens a tab of that name"   "$zlog" "new-tab --name squad-"
-check_contains "conductor: running the harness command"   "$zlog" "meeting.py _run"
+check_contains "conductor: it opens a tab of that name"   "$zlog" "new-tab --name a-person"
+check_contains "conductor: running the harness command"   "$zlog" "pm_sessions.py _run single"
 check_absent   "conductor: and never kills anything"      "$zlog" "action close-tab"
 
 # --- 7d. the sprint sets both board fields ----------------------------------

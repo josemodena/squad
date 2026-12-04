@@ -32,6 +32,11 @@ It never needs secrets in this file.
 | `board_status_time` | Claude Code, board chat: local time after which the end-of-day STATUS is asked on working days with activity; default `17:30`; `off` disables it |
 | `board_quiet_days` | Claude Code, board chat: working days with activity and nothing shown before a one-line on-track STATUS is asked; default `2` |
 | `board_log_days` | Claude Code, board chat: days of work log kept; older day files are removed at session start and by `housekeeping.sh`; default `30`; a value that is not a whole number from 1 removes nothing |
+| `pm_sessions` | Claude Code: `one` (default) opens the Project Manager alone in `conductor_tab`, through the same launcher as `two`; `two` opens a work session in `conductor_tab` and a management session, the one the Decider talks to, in `management_tab`. Each role keeps a record in `<runtime>/pm/`; see [the launcher](#the-project-manager-launcher). Ignored for Codex |
+| `management_tab` | Claude Code, `pm_sessions: two`: the management session's tab; default `board` |
+| `management_name`, `work_name` | Claude Code: the names the two sessions answer to; defaults `<folder>-<hash4>-board` and `<folder>-<hash4>-work`, where the folder name is cut to 30 characters of `[A-Za-z0-9_-]` and `hash4` is the first four hex characters of the SHA-256 of the project's absolute path |
+| `management_permission_mode` | Claude Code: the management session's `--permission-mode`; default `default`. Its own settings file allows exactly what an unattended turn needs |
+| `work_permission_mode` | Claude Code: the work (or single) session's `--permission-mode`; default unset, your own default mode. `bypassPermissions` needs the bypass prompt accepted once: `squad start` says how |
 | `transcripts_dir`, `memory_store` | Optional housekeeping report inputs |
 | `harness_changelog_url`, `harness_version_file`, `harness_watchlist` | Optional harness-release review |
 
@@ -130,3 +135,47 @@ These settings do not grant additional authority. See
 Projects sharing a credential must share the latter two settings. These values
 contain no secrets. See [API usage and recovery](../guides/github-api.md) for
 fresh-claim guarantees, measured usage and multi-project behaviour.
+
+## The Project Manager launcher
+
+Claude Code only. `squad start` reads `pm_sessions` and opens each role in its own
+zellij tab with `claude -n NAME`, a fixed `--session-id` on first start and
+`--resume ID` afterwards. The zellij session is `conductor_session` when the
+settings file sets it; inside zellij with none set, the current session; otherwise
+`claude`. A session listed but not running is brought back first.
+
+Each role has one record, `<runtime>/pm/<role>.json` (schema 1): `schema, role
+(management|work|single), launch_id, session_id, name, tab, tab_id, zellij_session,
+project, pid, pid_started, status (launching|waiting|running|gave-up), reason,
+started_at, hook_seen_at, messaging_socket, permission_mode, remote_control,
+settings_file, role_file`, plus the launch's model, effort and prompt. A role is
+live while the process the record names runs (`pid` and its `/proc` start time),
+never because a tab has its name; its tab is looked up by `tab_id`.
+
+- A live role in its tab is left alone and focused.
+- A dead role whose tab is still there (after a crash or a reboot) gets that tab
+  closed by id and reopened with `--resume`; a dead role with no tab is reopened.
+- An unreadable record, two tabs of a role's name, or a live role whose tab is gone
+  is refused; `squad start --repair` closes the extra tabs by id, but refuses again
+  while a live process elsewhere holds the role.
+- A Project Manager from 0.9.1 (a `squad start` meeting tab, or one started by hand
+  in `conductor_tab`) is refused once with "Type /exit in tab T, then run squad
+  start again"; the next run closes the leftover tab and resumes that conversation
+  as the work (or single) role.
+- With `pm_sessions: two` the work tab opens first and the management tab last, so
+  you land on management. In a folder Claude Code does not trust yet, the work tab
+  waits up to 30 minutes for the management session to start (you answer the trust
+  question there), then gives up with the reason in its record.
+- `--background` never focuses and never attaches; it returns any attached client to
+  the tab it was on. From a plain terminal, `squad start` attaches you to the zellij
+  session; from another zellij session it says how to detach first.
+- `squad start` releases a conductor hold that `squad stop` set and prints any other
+  hold still in force.
+
+The files beside the records, for the slices that follow: `management.md` and
+`work.md` (the rendered role texts, passed with `--append-system-prompt-file`),
+`management-settings.json`, `briefing.md`, `relay.jsonl` (one JSON object per
+line, `{id, to, kind, text, added_at, sends, last_sent_at, result, acked_at}`;
+later lines for the same id override earlier ones; lock `relay.lock`), and the
+stamps `status-sent-<date>`, `status-asked-<date>`, `meeting-open` and
+`adopt.json`.

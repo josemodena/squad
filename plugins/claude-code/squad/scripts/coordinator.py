@@ -53,10 +53,11 @@ def reap_manual(state):
     return True
 
 
-def launch(config, harness, topic='planning', dry_run=False):
+def launch(config, harness, topic='planning', dry_run=False, background=False, repair=False, role='both'):
     if harness=='claude-code':
-        from meeting import launch as meeting_launch
-        return meeting_launch({**config, 'pm_topic':topic}, harness, 'pm', dry_run)
+        # Claude Code only: the Codex copy of this file never imports the launcher.
+        import pm_sessions
+        return pm_sessions.start(config, role=role, topic=topic, background=background, repair=repair, dry_run=dry_run)
     model, effort=model_config(config,harness)
     project=str(Path(config.get('project_dir',os.getcwd())).resolve())
     state=Path(config.get('conductor_state',str(root(config).parent/'conductor-state')))
@@ -144,9 +145,16 @@ def main():
     parser.add_argument('--harness',required=True,choices=('codex','claude-code'))
     parser.add_argument('topic',nargs='?',default='planning',choices=('planning','retro','delivery'))
     parser.add_argument('--dry-run',action='store_true')
+    parser.add_argument('--background',action='store_true',help='Claude Code: never focus or attach')
+    parser.add_argument('--repair',action='store_true',help='Claude Code: close extra tabs of a role by id')
+    parser.add_argument('--role',choices=('management','work','both'),default='both',help='Claude Code: which session')
     args=parser.parse_args()
     config=settings(os.environ.get('SQUAD_SETTINGS_FILE'))
-    print(json.dumps(launch(config,args.harness,args.topic,args.dry_run),indent=2))
+    result=launch(config,args.harness,args.topic,args.dry_run,args.background,args.repair,args.role)
+    print(json.dumps(result,indent=2),flush=True)
+    if result.get('attach'):
+        import pm_sessions
+        pm_sessions.attach(result)
 
 if __name__=='__main__':
     try: sys.exit(main())

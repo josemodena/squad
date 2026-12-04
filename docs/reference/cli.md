@@ -17,6 +17,8 @@ its location does not identify the harness.
 | Command | Purpose |
 | --- | --- |
 | `squad start [planning\|retro\|delivery] [--dry-run]` | Open/focus the correctly configured main PM in Zellij |
+| `squad start ... --background` | Claude Code: open what is missing without focusing a tab or attaching (for the conductor and automatic restores) |
+| `squad start ... --repair` | Claude Code: close extra tabs of a role by id when the start was refused as ambiguous |
 | `squad board-chat on\|off\|status` | Claude Code: switch board chat for the main PM, or show its setting and work log |
 | `squad log [--since 2h] [--shown] [--day YYYY-MM-DD]` | Claude Code: print the board chat work log as plain text; today by default |
 | `squad --help`, `squad --version` | Help/version without settings or authentication |

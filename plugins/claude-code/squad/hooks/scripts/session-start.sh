@@ -56,13 +56,23 @@ if [ -z "$settings" ]; then
   exit 0
 fi
 
+# --- a role squad start launched --------------------------------------------
+
+# pm_sessions.py prints the role line only for the exact launch and session it
+# recorded; a session that merely inherited the variables gets nothing. A
+# launched role's tab already has its name, so it is never renamed here.
+if [ -n "${SQUAD_PM_ROLE:-}" ]; then
+  role_line="$(printf '%s' "$hook_input" | python3 "$SCRIPTS/pm_sessions.py" _hook 2>/dev/null || true)"
+  [ -z "$role_line" ] || printf '%s\n\n' "$role_line"
+fi
+
 # --- the tab --------------------------------------------------------------
 
 # Only inside a multiplexer, and only when the settings say what the tab is
 # called. Any failure is ignored: a tab that cannot be renamed is a worse
 # session, not a broken one. session-end.sh resets the tab to zellij's
 # default name.
-if [ -n "${ZELLIJ:-}" ] && command -v zellij >/dev/null 2>&1; then
+if [ -z "${SQUAD_PM_ROLE:-}" ] && [ -n "${ZELLIJ:-}" ] && command -v zellij >/dev/null 2>&1; then
   tab="$(SQUAD_SETTINGS="$settings" bash -c \
     '. "$1/lib/settings.sh"; squad_load_settings; printf "%s\n" "$SQUAD_CONDUCTOR_TAB"' \
     _ "$SCRIPTS" 2>/dev/null || true)"
