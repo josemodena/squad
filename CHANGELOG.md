@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+Board chat:
+
+- A Project Manager started by hand (`claude` or `claude --resume` typed in the
+  conductor's tab) now runs with board chat. Before, only a session launched by
+  `squad start` carried the board state, so a PM started any other way showed
+  every message and wrote no work log, silently. Its session-start hook now
+  recognises it (interactive, in `conductor_tab` of `conductor_session`, board
+  chat on), records its session id, and gives it the whole rule, again after
+  every compaction. Other tabs, headless runs and legacy meetings are untouched.
+- `squad board-chat status` lists every Claude Code session running in the
+  project and says whether its board hooks act for it, and if not, why and how
+  to start it so that they do.
+- The Stop hook waits up to two seconds for the display hook to log the turn's
+  last message. In an interactive session the two ran at once, so a shown
+  ANSWER could read as no reply and the turn was continued to answer again.
+
+Conductor:
+
+- The pane's layout test recognises the agent panel the harness now draws
+  under the input box while agents run. Before, the extra lines refused every
+  wake while an agent was listed, without end.
+- After more than two refused wakes in a row the conductor alerts the owner
+  once, with the reason, through `conductor_alert_command`, and not again until
+  a check refuses nothing. `scripts/push-alert.sh` sends the alert as a Claude
+  Code push notification.
+- Background tasks still due keep an idle session from being woken for
+  `conductor_background_grace_minutes` (120 by default) without activity, a
+  setting now, and the log line states the limit.
+
 ## 0.9.0 — 2026-12-02
 
 Board chat for the Project Manager (Claude Code, opt-in with `board_chat: on`).

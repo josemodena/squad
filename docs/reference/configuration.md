@@ -27,7 +27,7 @@ It never needs secrets in this file.
 | `decider`, `decider_label` | Human decision owner and decision-only work label |
 | `conductor_session`, `conductor_command` | Harness-specific external recovery settings |
 | `conductor_tab` | Claude Code: the zellij tab the conductor watches; default the Chief of Staff's name as a slug |
-| `conductor_wake`, `conductor_wake_after_minutes`, `conductor_wake_after_reset_minutes`, `conductor_wake_limit_repeats`, `conductor_wake_message` | Claude Code: waking an idle session (defaults `on`, `[15, 30, 60, 120]`, `2`, `3`, the plugin's text); see [the Claude Code guide](../guides/claude-code.md#wake-an-idle-session) |
+| `conductor_wake`, `conductor_wake_after_minutes`, `conductor_wake_after_reset_minutes`, `conductor_wake_limit_repeats`, `conductor_wake_message`, `conductor_background_grace_minutes`, `conductor_alert_command` | Claude Code: waking an idle session (defaults `on`, `[15, 30, 60, 120]`, `2`, `3`, the plugin's text, `120`, none); see [the Claude Code guide](../guides/claude-code.md#wake-an-idle-session) |
 | `board_chat` | Claude Code: `on` makes the main PM session show only messages that open with a label and keep the rest in a work log; default `off`, so an upgrade changes nothing; `/squad:init` proposes `on` for a new project. Needs `jq` and `flock`. See [board chat](../guides/board-chat.md) |
 | `board_status_time` | Claude Code, board chat: local time after which the end-of-day STATUS is asked on working days with activity; default `17:30`; `off` disables it |
 | `board_quiet_days` | Claude Code, board chat: working days with activity and nothing shown before a one-line on-track STATUS is asked; default `2` |

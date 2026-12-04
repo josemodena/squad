@@ -19,6 +19,10 @@
 # Shell and jq only. On any failure it writes nothing.
 set -uo pipefail
 
+PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+# shellcheck source=../../scripts/lib/board.sh
+. "$PLUGIN_ROOT/scripts/lib/board.sh" 2>/dev/null || { [ -t 0 ] || timeout 5 cat >/dev/null 2>&1; exit 0; }
+
 # Read the hook's input first, on every path.
 input=""
 if [ -n "${SQUAD_BOARD_FAILURE_INPUT+set}" ]; then
@@ -27,17 +31,14 @@ if [ -n "${SQUAD_BOARD_FAILURE_INPUT+set}" ]; then
 else
   # A built-in read: no process to start before the hand-over.
   [ -t 0 ] || IFS= read -r -d '' -t 5 input || true
-  if [ -n "$input" ] && [ -n "${SQUAD_BOARD_STATE:-}" ] && [ "${SQUAD_BOARD_FAILURE_INLINE:-}" != 1 ] \
+  if [ -n "$input" ] && board_session_state "$input" >/dev/null && [ "${SQUAD_BOARD_FAILURE_INLINE:-}" != 1 ] \
      && command -v setsid >/dev/null 2>&1 \
      && SQUAD_BOARD_FAILURE_INPUT="$input" setsid -f bash "${BASH_SOURCE[0]}" </dev/null >/dev/null 2>&1; then
     exit 0
   fi
 fi
 
-PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
-# shellcheck source=../../scripts/lib/board.sh
-. "$PLUGIN_ROOT/scripts/lib/board.sh" 2>/dev/null || exit 0
-board_init || exit 0
+board_init "$input" || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
 
 # The kind is one of the documented error types; anything else is "unknown".

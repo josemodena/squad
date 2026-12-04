@@ -10,10 +10,13 @@ set -uo pipefail
 
 # Read the hook's input first, on every path. Since Claude Code 2.1.299 an
 # action the harness cannot hand to a hook is refused, not let through.
-[ -t 0 ] || timeout 5 cat >/dev/null 2>&1 || true
+input=""
+[ -t 0 ] || input="$(timeout 5 cat 2>/dev/null)" || true
 
-state="${SQUAD_BOARD_STATE:-}"
-[ -n "$state" ] || exit 0
+PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+# shellcheck source=../../scripts/lib/board.sh
+. "$PLUGIN_ROOT/scripts/lib/board.sh" 2>/dev/null || exit 0
+state="$(board_session_state "$input")" || exit 0
 # The launch set the state because board chat was on; only an explicit off stops it.
 [ "$(head -1 "$state/mode" 2>/dev/null)" != off ] || exit 0
 

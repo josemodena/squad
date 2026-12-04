@@ -30,7 +30,7 @@ input=""
 LIB="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}/scripts/lib/board.sh"
 # shellcheck source=../../scripts/lib/board.sh
 . "$LIB" 2>/dev/null || exit 0
-board_init || exit 0
+board_init "$input" || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
 
 # board_partial: the text could still become a label once more arrives: it
