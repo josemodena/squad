@@ -53,6 +53,41 @@ class Relay(unittest.TestCase):
     def items(self):
         return relay.items(self.directory)
 
+    def test_add_takes_the_text_inline(self):
+        # The management session runs in default permission mode: a file to write first
+        # would be a permission prompt, so --text keeps an unattended turn prompt-free.
+        rid = self.cli('add', '--to', 'work', '--kind', 'question', '--text', 'QUESTION q1\nWhat is due?').stdout.strip()
+        self.assertEqual(self.items()[rid]['text'], 'QUESTION q1\nWhat is due?')
+        both = self.cli('add', '--to', 'work', '--kind', 'question', '--text', 'x', '--file', self.message('y'), check=False)
+        self.assertNotEqual(both.returncode, 0)
+        self.assertNotEqual(self.cli('add', '--to', 'work', '--kind', 'question', check=False).returncode, 0)
+
+    def test_add_refuses_empty_text(self):
+        for source in (['--text', ''], ['--text', ' \n'], ['--file', self.message('\n\n')]):
+            with self.subTest(source=source):
+                out = self.cli('add', '--to', 'work', '--kind', 'question', *source, check=False)
+                self.assertNotEqual(out.returncode, 0)
+                self.assertIn('empty', out.stderr)
+        self.assertEqual(self.items(), {})
+
+    def test_add_takes_a_text_that_starts_with_a_dash(self):
+        rid = self.cli('add', '--to', 'work', '--kind', 'question', '--text=- one\n- two').stdout.strip()
+        self.assertEqual(self.items()[rid]['text'], '- one\n- two')
+        rid = self.cli('add', '--to', 'work', '--kind', 'question', '--', '-- not an option').stdout.strip()
+        self.assertEqual(self.items()[rid]['text'], '-- not an option')
+
+    def test_ack_tells_the_management_session_to_end_its_turn_with_the_mark(self):
+        # Seen in the real run: after acking, the harness asked for output and the management
+        # session wrote its labelled message a second time. The ack line sits in context then.
+        rid = self.add(to='management', kind='done')
+        out = self.cli('ack', rid).stdout.strip().splitlines()
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0], 'acked %s: your message for it is written; end the turn with \u00b7 alone, '
+                                 'and if asked for output, write \u00b7 only.' % rid)
+        # The work session acts on an item and goes on working: its ack stays plain.
+        work = self.add(to='work', kind='instruction', text='FROM DECIDER: INSTRUCTION\nPause.')
+        self.assertEqual(self.cli('ack', work).stdout.strip(), 'acked ' + work)
+
     def test_add_list_ack_roundtrip(self):
         rid = self.add()
         self.assertEqual(rid, 'r-20261204-0001')
@@ -64,7 +99,7 @@ class Relay(unittest.TestCase):
         listed = json.loads(self.cli('list', '--to', 'management', '--unacked', '--json', via_squad_sh=True).stdout)
         self.assertEqual([i['id'] for i in listed], [rid, 'r-20261204-0002'])
         self.cli('sent', rid, '--result', 'delivered', now=FRIDAY_NOON_UTC + 5)
-        self.assertEqual(self.cli('ack', rid, now=FRIDAY_NOON_UTC + 60).stdout.strip(), 'acked ' + rid)
+        self.assertTrue(self.cli('ack', rid, now=FRIDAY_NOON_UTC + 60).stdout.startswith('acked %s: ' % rid))
         item = self.items()[rid]
         self.assertEqual((item['sends'], item['result'], item['last_sent_at'], item['acked_at']),
                          (1, 'delivered', FRIDAY_NOON_UTC + 5, FRIDAY_NOON_UTC + 60))
@@ -128,7 +163,7 @@ class Relay(unittest.TestCase):
         self.assertEqual(rid, 'r-20261204-0003')
         listed = json.loads(self.cli('list', '--json').stdout)
         self.assertEqual([i['id'] for i in listed], [first, rid])
-        self.assertEqual(self.cli('ack', rid).stdout.strip(), 'acked ' + rid)
+        self.assertTrue(self.cli('ack', rid).stdout.startswith('acked %s: ' % rid))
         self.assertEqual(self.add(), 'r-20261204-0004')
 
     def test_seen_answers_new_once_then_seen(self):

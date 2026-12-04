@@ -15,7 +15,7 @@ From `{{peer}}`: `FROM DECIDER: INSTRUCTION`, `DECISION` or `PRIORITY` (act, the
 
 The relay holds every message before it is sent (`{{relay}}`):
 1. `squad relay add --to management --kind K --file F` prints an id.
-2. Send the text with `ref: <id>` as the last line, then `squad relay sent ID --result delivered|failed`. `Not sent`, `Not delivered`, `No agent named` and a stale-socket error are failures.
+2. Send the text with `ref: <id>` as the last line, then `squad relay sent ID --result delivered|failed`. `Not sent`, `Not delivered`, `No agent named`, a stale-socket error and a later delivery notice that the message was dropped are failures: record the notice with `squad relay sent ID --result failed`. A resend's last line is `ref: <id> (resend N)`: Claude Code drops a message identical to the previous one.
 3. On an incoming item, first run `squad relay seen ID`. `new`: act on it, then `squad relay ack ID`. `seen`: it is a repeat; do nothing but `squad relay ack ID`.
 
 ## The briefing

@@ -41,6 +41,16 @@ class TheRule(unittest.TestCase):
         self.assertIn('opens with a label: DECISION, WARNING, DONE, STATUS or ANSWER', self.text)
         self.assertIn('`·`', self.text)
 
+    def test_the_inline_relay_text_is_single_quoted(self):
+        # In double quotes the shell expands $400 and runs `make test`, mangling the relay copy
+        # and inviting the permission prompt that --text exists to avoid.
+        self.assertIn("squad relay add --to work --kind K --text='TEXT'", self.text)
+        self.assertIn("'\\''", self.text)
+        self.assertNotIn('--text "', self.text)
+
+    def test_the_ack_line_is_the_cue_to_end_the_turn(self):
+        self.assertIn('`squad relay ack ID` answers that your message is written', self.text)
+
     def test_the_role_file_points_at_no_private_place(self):
         # It becomes a system prompt: nothing in it may point at a private place.
         self.assertNotRegex(self.text, r'/home/|https?://|#\d+')

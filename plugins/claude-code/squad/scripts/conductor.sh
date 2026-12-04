@@ -375,9 +375,12 @@ date -u +%s >"$STAMP"
 # Use exactly the same project-scoped PM records as an interactive squad start.
 # --background: the conductor never focuses a tab or attaches a client, and a
 # client the new tab moves is put back on the tab it was on.
+# The launcher prints indented JSON; the log keeps one line per run.
+one_line() { printf '%s' "$1" | tr '\n' ' ' | tr -s ' '; }
 if result="$(SQUAD_MEETING_ZELLIJ_SESSION="$SESSION" bash "$SCRIPT_DIR/start.sh" delivery --background 2>&1)"; then
+  result="$(one_line "$result")"
   log started "${created:-}$result"
 else
-  log failed "${created:-}$result"
+  log failed "${created:-}$(one_line "$result")"
   exit 1
 fi

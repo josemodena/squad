@@ -244,6 +244,8 @@ class WorkClock(Hooks):
         self.assertEqual(self.stop(FRI_18, active=True), '')
         reason = self.stop(FRI_18)
         self.assertIn("Send today's STATUS facts to the management session", reason)
+        # Seen in the real run: without the mark named, the text went into the relay as "STATUS <date>".
+        self.assertIn('first line FOR DECIDER: STATUS', reason)
         self.assertTrue((self.directory() / 'status-asked-2026-12-04').exists())
         self.assertEqual(self.stop(FRI_18 + 600), '')
 
@@ -285,12 +287,17 @@ class WorkClock(Hooks):
         self.brief(FRI_12 + 86400)
         reason = self.stop(FRI_12 + 29 * 60)
         self.assertIn('Resend relay items %s to the management session, unchanged' % first, reason)
+        # Seen with real Claude Code: a peer message identical to the sender's previous one is
+        # dropped at the receiver's inbox, so each resend's ref line carries its count.
+        self.assertIn('ref: <id> (resend 1)', reason)
         self.assertNotIn(rid, reason)
         reason = self.stop(FRI_12 + 31 * 60)
         self.assertIn('Resend relay items %s to the management session' % rid, reason)
         self.assertNotIn(first, reason)
         self.assertEqual(self.stop(FRI_12 + 40 * 60), '')
-        self.assertIn(first, self.stop(FRI_12 + 60 * 60))
+        second = self.stop(FRI_12 + 60 * 60)
+        self.assertIn(first, second)
+        self.assertIn('ref: <id> (resend 2)', second)
         self.assertIn(rid, self.stop(FRI_12 + 62 * 60))
         for minutes in (100, 200, 300):
             self.assertEqual(self.stop(FRI_12 + minutes * 60), '')

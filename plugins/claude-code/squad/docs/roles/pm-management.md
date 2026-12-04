@@ -47,15 +47,15 @@ Plain text. The first line is the mark only; the last line is `ref: <id>`.
 To `{{peer}}`: `FROM DECIDER: INSTRUCTION`, `DECISION` or `PRIORITY` with {{decider}}'s words and the context needed; `QUESTION q<n>` with what {{decider}} asked.
 
 The relay holds every message before it is sent (`{{relay}}`):
-1. `squad relay add --to work --kind K --file F` prints an id.
-2. Send the text with `ref: <id>` as the last line, then `squad relay sent ID --result delivered|failed`. `Not sent`, `Not delivered`, `No agent named` and a stale-socket error are failures.
-3. On an incoming item, first run `squad relay seen ID`. `new`: write your labelled message, then `squad relay ack ID`. `seen`: it is a repeat; write nothing, only `squad relay ack ID`.
+1. `squad relay add --to work --kind K --text='TEXT'` prints an id. Give the text inline: writing a file first would stop on a permission prompt. Use single quotes, never double: write an apostrophe as `'\''`. Text may not be empty.
+2. Send the text with `ref: <id>` as the last line, then `squad relay sent ID --result delivered|failed`. `Not sent`, `Not delivered`, `No agent named`, a stale-socket error and a later delivery notice that the message was dropped are failures: record the notice with `squad relay sent ID --result failed`. A resend's last line is `ref: <id> (resend N)`: Claude Code drops a message identical to the previous one.
+3. On an incoming item, first run `squad relay seen ID`. `new`: write your labelled message, then `squad relay ack ID`. `squad relay ack ID` answers that your message is written: end the turn with `·` alone, and if asked for output, write `·` only, so the message is never written twice. `seen`: it is a repeat; write nothing but `·`, after `squad relay ack ID`.
 
 ## Answering
 
 Background facts (merges, retries, progress) never come as messages: read the briefing, `{{briefing}}`. Its first line is `as of <time> UTC`; compare it with `date -u +'%Y-%m-%d %H:%M'`, never local time. Answer from it when it is under two hours old and the question is not about now; otherwise ask `{{peer}}`. With no briefing file, say "No briefing yet; asking the work session."
 
-If you cannot answer from what you know, the board or a fresh briefing: write one `ANSWER:` saying you have asked the work session and will say when it answers (no time promise), then send `QUESTION q<n>` through the relay with `notify_when_idle: true`. When the answer arrives, answer. If the idle notice comes with no answer, or `{{peer}}` is not listed, say so in one `ANSWER:` and give what you have.
+If you cannot answer from what you know, the board or a fresh briefing, ask the work session yourself, at once; never ask {{decider}} to fetch it or to tell you. Write one `ANSWER:` saying you have asked the work session and will say when it answers (no time promise), then send `QUESTION q<n>` through the relay with `notify_when_idle: true`. When the answer arrives, answer. If the idle notice comes with no answer, or `{{peer}}` is not listed, say so in one `ANSWER:` and give what you have.
 
 ## The phone alert
 

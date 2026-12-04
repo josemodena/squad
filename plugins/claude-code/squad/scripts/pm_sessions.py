@@ -232,41 +232,51 @@ def environment(record, base):
 
 
 def sessions():
+    """Each session name, True when it has exited; None when zellij could not list them."""
     try:
         out = call(['zellij', 'list-sessions', '--no-formatting'])
     except ValueError:
-        return {}
+        return None
     return {line.split()[0]: 'EXITED' in line for line in out.splitlines() if line.strip()}
 
 
 def ensure_session(session):
+    """running, resurrected, created, or unknown when the first listing failed: only a listing that
+    worked and lacked the session proves this run created it."""
     listed = sessions()
-    if listed.get(session) is False:
+    if (listed or {}).get(session) is False:
         return 'running'
     call(['zellij', 'attach', '--create-background', session])
     for _ in range(50):
-        if sessions().get(session) is False:
+        if (sessions() or {}).get(session) is False:
+            if listed is None:
+                return 'unknown'
             return 'resurrected' if session in listed else 'created'
         time.sleep(0.2)
     raise ValueError('zellij session %s could not be started; run zellij attach %s to see why' % (session, session))
 
 
+def pane_list(session):
+    return json.loads(meeting.zellij(session, 'list-panes', '--json', '--tab') or '[]')
+
+
 def layout(session):
     """Tab names by id, and the tab id of every pane by its client-facing id (terminal_N)."""
     tabs, panes = {}, {}
-    for pane in json.loads(meeting.zellij(session, 'list-panes', '--json', '--tab') or '[]'):
+    for pane in pane_list(session):
         tabs[pane['tab_id']] = pane['tab_name']
         panes['%s_%s' % ('plugin' if pane.get('is_plugin') else 'terminal', pane['id'])] = pane['tab_id']
     return tabs, panes
 
 
 def settled_layout(session, brought):
-    """A resurrected session restores its tabs a moment after it is listed: wait until they stop changing."""
+    """A resurrected session restores its tabs a moment after it is listed, and a created one draws its
+    default tab a moment after: wait until they are there and stop changing."""
     current = layout(session)
-    if brought != 'resurrected':
+    if brought not in ('resurrected', 'created', 'unknown'):
         return current
     same, deadline = 0, time.monotonic() + float(os.environ.get('SQUAD_PM_SETTLE') or 10)
-    while same < 3 and time.monotonic() < deadline:
+    while (same < 3 or not current[0]) and time.monotonic() < deadline:
         time.sleep(0.5)
         latest = layout(session)
         same = same + 1 if latest == current else 0
@@ -291,6 +301,42 @@ def new_tab_id(session, tabs, name):
         return None
     fresh = [t for t, n in latest.items() if n == name and t not in tabs]
     return fresh[0] if len(fresh) == 1 else None
+
+
+def bare_shell(session, config, directory, ours=()):
+    """(tab id, pane id) of zellij's own first tab when it is provably empty, else None.
+
+    The session must hold that one tab beside the tabs in `ours`; the tab one pane, the
+    default shell (no command set) and not exited; and no role may claim it, by record or
+    by tab name. Any read that fails, or a field that is missing, proves nothing."""
+    try:
+        listed = pane_list(session)
+    except (ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(listed, list):
+        return None
+    others = {}
+    for pane in listed:
+        if not isinstance(pane, dict) or 'tab_id' not in pane:
+            return None
+        if pane['tab_id'] not in ours:
+            others.setdefault(pane['tab_id'], []).append(pane)
+    if len(others) != 1:
+        return None
+    (tab_id, found), = others.items()
+    terminals = [p for p in found if not p.get('is_plugin')]
+    if len(terminals) != 1:
+        return None
+    pane = terminals[0]
+    if 'terminal_command' not in pane or pane['terminal_command'] is not None or pane.get('exited') is not False:
+        return None
+    if pane.get('tab_name') in {tab_for(config, role) for role in ROLES}:
+        return None
+    for role in ROLES:
+        record = load(directory, role)
+        if record == 'unreadable' or (isinstance(record, dict) and record.get('tab_id') == tab_id):
+            return None
+    return tab_id, pane.get('id')
 
 
 def close_tab(session, tabs, tab_id):
@@ -489,6 +535,10 @@ def start(config, role='both', topic='delivery', background=False, repair=False,
     with locked(directory):
         tabs, panes = settled_layout(session, brought)
         before = client_tabs(session, tabs, panes) if background else []
+        # A session this run created holds zellij's default shell tab: it goes once ours are open,
+        # but only while it is provably that empty shell (see bare_shell).
+        empty = bare_shell(session, config, directory) if brought == 'created' else None
+        ours = set()
         decisions = {}
         for name in roles:
             record = load(directory, name)
@@ -540,11 +590,14 @@ def start(config, role='both', topic='delivery', background=False, repair=False,
             atomic(path, fresh)
             if fresh['tab_id'] is not None:
                 tabs[fresh['tab_id']] = tab
+                ours.add(fresh['tab_id'])
             if adopt:
                 (directory / 'adopt.json').unlink(missing_ok=True)
             opened = True
             result['roles'].append({'role': name, 'action': 'replaced' if action == 'replace' else 'opened',
                                     'tab': tab, 'name': fresh['name'], 'resume': fresh['resume']})
+        if empty and opened and bare_shell(session, config, directory, ours) == empty:
+            close_tab(session, tabs, empty[0])
     notes += [n for n in [release_hold(config)] if n]
     target = tab_for(config, roles[-1])
     inside = os.environ.get('ZELLIJ') is not None
@@ -886,8 +939,8 @@ def status_ask(config, directory, items, when):
     days = setting(config, 'quiet_days', '2')
     if clock and (local.tm_hour, local.tm_min) >= (int(clock[1]), int(clock[2])):
         mark = directory / ('status-asked-' + today)
-        reason = ("Send today's STATUS facts to the management session: squad relay add --to management "
-                  "--kind status --file F, then send it with its ref line.")
+        reason = ("Send today's STATUS facts to the management session, first line FOR DECIDER: STATUS: squad relay "
+                  "add --to management --kind status --file F, then send that same text with its ref line.")
     elif days.isdigit() and int(days) > 0 and quiet(items, when, int(days)):
         mark = directory / ('quiet-asked-' + today)
         reason = ('Nothing has gone to the management session for the Decider in %s working days: send it a '
@@ -944,8 +997,14 @@ def stop_hook(raw):
            and when - max(float(item.get(k) or 0) for k in ('added_at', 'last_sent_at', 'resend_asked_at'))
            >= RESEND_AFTER]
     if due:
-        asks.append(('Resend relay items %s to the management session, unchanged, each with its ref line; then '
-                     'squad relay sent ID --result delivered|failed for each.' % ', '.join(due),
+        counts = {i: int(items[i].get('resend_asks') or 0) + 1 for i in due}
+        number = (str(counts[due[0]]) if len(set(counts.values())) == 1
+                  else 'N, N being %s' % ', '.join('%d for %s' % (counts[i], i) for i in due))
+        # Claude Code drops a peer message identical to the sender's previous one, so the
+        # ref line carries the resend count; the receiver dedupes by id, not by text.
+        asks.append(('Resend relay items %s to the management session, unchanged, but with the last line '
+                     'ref: <id> (resend %s), because a message identical to the previous one is dropped; then '
+                     'squad relay sent ID --result delivered|failed for each.' % (', '.join(due), number),
                      lambda: [relay.note(directory, i, resend_asks=int(items[i].get('resend_asks') or 0) + 1,
                                          resend_asked_at=when) for i in due]))
     for i, item in waiting.items():

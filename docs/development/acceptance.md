@@ -60,6 +60,25 @@ report `compact_result: failed` with `Compaction blocked by PreCompact hook`.
 Without `onFailure` the same run compacts. A Stop hook is not blocked this way
 in 2.1.295, which is why the Stop hook stays fail-open.
 
+**Two Project Manager conversations, end to end (Claude Code):**
+`bash tests/e2e/two-sessions.sh` needs zellij and a signed-in Claude Code, and
+refuses to start without them. It is never part of `tools/test.sh` or CI. It
+creates its own zellij session (`squad-e2e-<hex>`) and scratch project under
+`SQUAD_E2E_DIR` (default `~/.cache/squad-e2e`), loads this checkout's plugin
+with `--plugin-dir`, runs Haiku (`E2E_MODEL` to change it) and spends about 30
+short turns. It checks `squad start` with `pm_sessions: two`, the relay with a
+repeated id, a question passed to the work session, a closed management tab and
+a killed zellij session each restored by one conductor tick, the wake after a
+resume, the daily STATUS ask, `squad stop`, `status` and `doctor`, and a first
+run under a fresh HOME with no credentials copied (it stops at the sign-in
+screen). It answers the folder-trust dialog of its own scratch project and
+deletes its sessions, transcripts and folder at the end (`--keep` leaves them).
+How a check follows the role text depends on the model; read `results.json`.
+`--only 3` (or `--only 2,6`) runs those checks alone, after the start they
+need; a requested check that is never reached fails the run.
+`E2E_DISABLE_PLUGINS` (comma-separated plugin ids) turns plugins off in the
+scratch project, for a machine whose own plugins would get in the way.
+
 For live scenarios, record the release, OS, harness version, configured models,
 steps, observed native events and outcome in a redacted test report. A scenario
 being listed here does not mean it has been demonstrated on every harness.
