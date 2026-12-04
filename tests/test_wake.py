@@ -871,6 +871,20 @@ class LayoutTest(Fixture):
         screen += '\n  one line too many'
         self.assertEqual(wake.classify_screen(screen)[0], 'dialog')
 
+    def test_a_named_session_draws_its_name_in_the_box_rule(self):
+        # Seen with real Claude Code started with -n NAME (the two-session
+        # launcher names both): the box's top rule carries the name, so a rule
+        # made only of rule characters never matched and no wake was typed.
+        named = '─' * 24 + ' proj-1a2b-work ─'
+        screen = '\n'.join(['✻ Worked for 5s', '', named, '❯ ', '─' * 48, '  ⎇ main', '  ⏵⏵ bypass permissions on'])
+        self.assertEqual(wake.read_screen(screen)[:2], ('idle', 'an empty input prompt'))
+        typed = screen.replace('❯ \n', '❯ the pasted text\n')
+        self.assertEqual(wake.read_screen(typed)[0], 'typed')
+        self.assertEqual(wake.read_screen(typed)[2].strip(), 'the pasted text')
+        # A labelled rule is never a closing rule, and text is not a rule.
+        self.assertEqual(wake.read_screen('\n'.join(['out', named, '❯ ', named, '  status']))[0], 'dialog')
+        self.assertEqual(wake.read_screen('\n'.join(['out', 'a sentence ending in a dash ─', '❯ ', RULE]))[0], 'dialog')
+
     def test_a_dialog_marker_high_up_but_within_the_scan(self):
         screen = '\n'.join(['Esc to cancel'] + ['output'] * 30 + [RULE, '❯ ', RULE, '  status'])
         self.assertEqual(wake.classify_screen(screen)[0], 'dialog')

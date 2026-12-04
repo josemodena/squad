@@ -133,6 +133,7 @@ class TheProjectManagerSessions(unittest.TestCase):
         self.bin = base / 'bin'
         self.bin.mkdir()
         self.claude_version = '2.1.336 (Claude Code)'
+        self.stop_wait = '0'
         for name, body in (('zellij', SHORT + FAKE_ZELLIJ), ('claude', FAKE_CLAUDE)):
             (self.bin / name).write_text('#!' + sys.executable + '\n' + body)
             (self.bin / name).chmod(0o755)
@@ -179,7 +180,7 @@ class TheProjectManagerSessions(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith(('SQUAD_', 'CLAUDE', 'ZELLIJ'))}
         env.update(PATH=str(self.bin) + os.pathsep + env['PATH'], HOME=str(self.base / 'home'),
                    FAKE_LOG=str(self.log), FAKE_ZELLIJ_STATE=str(self.base / 'zellij.json'),
-                   FAKE_CLAUDE_VERSION=self.claude_version)
+                   FAKE_CLAUDE_VERSION=self.claude_version, SQUAD_PM_STOP_WAIT=self.stop_wait)
         return subprocess.run([str(ROOT / 'bin/squad'), '--harness', 'claude-code', *args], cwd=self.project,
                               env=env, capture_output=True, text=True, timeout=120)
 
@@ -221,6 +222,28 @@ class TheProjectManagerSessions(unittest.TestCase):
         self.assertIn('Released the conductor hold that squad stop set.', result.stdout)
         self.assertIsNone(self.hold())
         self.assertEqual(sorted(self.tabs()), ['Tab #1', 'board', 'lead'])
+
+    def test_stop_waits_for_the_closed_conversations_to_end(self):
+        # Seen with real zellij: a closed tab's Claude Code takes a moment to exit, and a
+        # squad status run straight after squad stop still said "live".
+        def orphan(seconds):
+            out = subprocess.run(['bash', '-c', 'sleep %s >/dev/null 2>&1 & echo $!' % seconds],
+                                 capture_output=True, text=True)
+            pid = int(out.stdout)
+            return pid, Path('/proc/%d/stat' % pid).read_text().rsplit(')', 1)[1].split()[19]
+        pid, started = orphan(1)
+        self.role('work', True, 5, pid=pid, pid_started=started)
+        stays, stays_started = orphan(30)
+        self.addCleanup(lambda: subprocess.run(['kill', str(stays)]))
+        self.role('management', True, 6, pid=stays, pid_started=stays_started)
+        self.activity('w-1', 105, pending_background=0, pending_crons=0)
+        self.stop_wait = '3'
+        result = self.squad('stop')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Still ending after 3 seconds: management', result.stdout)
+        self.assertNotIn('work', result.stdout.split('Still ending', 1)[1])
+        lines = self.squad('status').stderr
+        self.assertIn('work: tab lead, name demo-work, dead', lines)
 
     def test_start_prints_foreign_hold(self):
         self.zellij([{'id': 0, 'name': 'Tab #1', 'pane': 0}])

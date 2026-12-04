@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+Claude Code, the two conversations proved with real zellij and Claude Code
+(`tests/e2e/two-sessions.sh`, opt-in, never in CI). What the fakes hid:
+
+- The conductor could not wake a session started with `-n NAME`, which both
+  launched roles are: Claude Code draws the name in the input box's top rule,
+  and the screen reader took that for no input box. A labelled top rule now
+  counts; the closing rule must still be plain.
+- Claude Code drops a peer message identical to the sender's previous one, so
+  an unchanged resend never arrived. The work Stop hook now asks for the ref
+  line as `ref: <id> (resend N)`; the receiver dedupes by id as before. A later
+  delivery notice that a message was dropped counts as a failed send.
+- The management session ended its turn on the ack with no text, Claude Code
+  asked it for visible output, and it wrote the STATUS twice. Its role now ends
+  such a turn with `·`.
+- `squad relay add --text TEXT`: the management session runs in default
+  permission mode, where writing a file for `--file` is a permission prompt.
+- The daily STATUS ask names the first line, `FOR DECIDER: STATUS`; without it
+  the work session put a bare "STATUS" text in the relay.
+- A zellij session `squad start` creates no longer keeps zellij's empty shell
+  tab beside the two conversations; the launcher waits for it to appear first.
+- `squad stop` waits up to ten seconds for the closed conversations to exit, so
+  a `squad status` straight after it no longer says they are live.
+- The conductor's log keeps one line when the launcher starts the sessions.
+
 Claude Code, the Project Manager launcher (first part of two conversations):
 
 - `squad start` opens the Project Manager through a new launcher with one

@@ -261,12 +261,13 @@ def layout(session):
 
 
 def settled_layout(session, brought):
-    """A resurrected session restores its tabs a moment after it is listed: wait until they stop changing."""
+    """A resurrected session restores its tabs a moment after it is listed, and a created one draws its
+    default tab a moment after: wait until they are there and stop changing."""
     current = layout(session)
-    if brought != 'resurrected':
+    if brought not in ('resurrected', 'created'):
         return current
     same, deadline = 0, time.monotonic() + float(os.environ.get('SQUAD_PM_SETTLE') or 10)
-    while same < 3 and time.monotonic() < deadline:
+    while (same < 3 or not current[0]) and time.monotonic() < deadline:
         time.sleep(0.5)
         latest = layout(session)
         same = same + 1 if latest == current else 0
@@ -489,6 +490,8 @@ def start(config, role='both', topic='delivery', background=False, repair=False,
     with locked(directory):
         tabs, panes = settled_layout(session, brought)
         before = client_tabs(session, tabs, panes) if background else []
+        # A session created just now holds only zellij's default shell tab: it goes once ours are open.
+        default_tabs = list(tabs) if brought == 'created' else []
         decisions = {}
         for name in roles:
             record = load(directory, name)
@@ -545,6 +548,9 @@ def start(config, role='both', topic='delivery', background=False, repair=False,
             opened = True
             result['roles'].append({'role': name, 'action': 'replaced' if action == 'replace' else 'opened',
                                     'tab': tab, 'name': fresh['name'], 'resume': fresh['resume']})
+        for tab_id in default_tabs if opened else []:
+            if tab_id in tabs:
+                close_tab(session, tabs, tab_id)
     notes += [n for n in [release_hold(config)] if n]
     target = tab_for(config, roles[-1])
     inside = os.environ.get('ZELLIJ') is not None
@@ -886,8 +892,8 @@ def status_ask(config, directory, items, when):
     days = setting(config, 'quiet_days', '2')
     if clock and (local.tm_hour, local.tm_min) >= (int(clock[1]), int(clock[2])):
         mark = directory / ('status-asked-' + today)
-        reason = ("Send today's STATUS facts to the management session: squad relay add --to management "
-                  "--kind status --file F, then send it with its ref line.")
+        reason = ("Send today's STATUS facts to the management session, first line FOR DECIDER: STATUS: squad relay "
+                  "add --to management --kind status --file F, then send that same text with its ref line.")
     elif days.isdigit() and int(days) > 0 and quiet(items, when, int(days)):
         mark = directory / ('quiet-asked-' + today)
         reason = ('Nothing has gone to the management session for the Decider in %s working days: send it a '
@@ -944,8 +950,14 @@ def stop_hook(raw):
            and when - max(float(item.get(k) or 0) for k in ('added_at', 'last_sent_at', 'resend_asked_at'))
            >= RESEND_AFTER]
     if due:
-        asks.append(('Resend relay items %s to the management session, unchanged, each with its ref line; then '
-                     'squad relay sent ID --result delivered|failed for each.' % ', '.join(due),
+        counts = {i: int(items[i].get('resend_asks') or 0) + 1 for i in due}
+        number = (str(counts[due[0]]) if len(set(counts.values())) == 1
+                  else 'N, N being %s' % ', '.join('%d for %s' % (counts[i], i) for i in due))
+        # Claude Code drops a peer message identical to the sender's previous one, so the
+        # ref line carries the resend count; the receiver dedupes by id, not by text.
+        asks.append(('Resend relay items %s to the management session, unchanged, but with the last line '
+                     'ref: <id> (resend %s), because a message identical to the previous one is dropped; then '
+                     'squad relay sent ID --result delivered|failed for each.' % (', '.join(due), number),
                      lambda: [relay.note(directory, i, resend_asks=int(items[i].get('resend_asks') or 0) + 1,
                                          resend_asked_at=when) for i in due]))
     for i, item in waiting.items():

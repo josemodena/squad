@@ -445,6 +445,16 @@ class Reconcile(Fixture):
         self.assertLess(attach, panes)
         self.assertEqual([t['name'] for t in self.tabs()], ['Tab #1', 'lead', 'board'])
 
+    def test_created_session_loses_its_empty_default_tab(self):
+        # Seen with real zellij: attach --create-background opens a shell tab, Tab #1, which
+        # a newcomer then finds beside the two conversations.
+        state = self.zstate()
+        del state['sessions']['claude']
+        self.zstate(state)
+        self.start(background=True)
+        self.assertEqual([t['name'] for t in self.tabs()], ['lead', 'board'])
+        self.assertEqual([c[-1] for c in self.actions('close-tab-by-id')], ['0'])
+
     def test_dead_record_never_closes_a_tab_that_is_not_its_own(self):
         # One mode: a dead single record for tab 1; tab 7 of the same name is someone else's.
         self.write_settings()

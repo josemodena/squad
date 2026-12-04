@@ -53,6 +53,15 @@ class Relay(unittest.TestCase):
     def items(self):
         return relay.items(self.directory)
 
+    def test_add_takes_the_text_inline(self):
+        # The management session runs in default permission mode: a file to write first
+        # would be a permission prompt, so --text keeps an unattended turn prompt-free.
+        rid = self.cli('add', '--to', 'work', '--kind', 'question', '--text', 'QUESTION q1\nWhat is due?').stdout.strip()
+        self.assertEqual(self.items()[rid]['text'], 'QUESTION q1\nWhat is due?')
+        both = self.cli('add', '--to', 'work', '--kind', 'question', '--text', 'x', '--file', self.message('y'), check=False)
+        self.assertNotEqual(both.returncode, 0)
+        self.assertNotEqual(self.cli('add', '--to', 'work', '--kind', 'question', check=False).returncode, 0)
+
     def test_add_list_ack_roundtrip(self):
         rid = self.add()
         self.assertEqual(rid, 'r-20261204-0001')

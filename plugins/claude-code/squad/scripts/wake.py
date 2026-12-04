@@ -1220,6 +1220,16 @@ def is_rule(text):
     return len(text) >= 20 and set(text) <= set('─━-')
 
 
+# A session started with -n NAME (the two-session launcher names both) draws
+# the name in the top rule of its input box: a run of rule characters, the
+# name, and one or more rule characters. Only the opening rule may carry it.
+LABELLED_RULE = re.compile(r'[─━]{10,} \S+ [─━]+')
+
+
+def is_opening_rule(text):
+    return is_rule(text) or bool(LABELLED_RULE.fullmatch(text.strip()))
+
+
 def classify_screen(dump):
     """What the harness's pane shows: idle, typed, busy, limit, dialog or unknown.
 
@@ -1360,7 +1370,7 @@ def input_boxes(plain):
     Returns a list of (first line, closing rule), top to bottom."""
     boxes = []
     for index in range(1, len(plain)):
-        if plain[index].lstrip().startswith('❯') and is_rule(plain[index - 1]):
+        if plain[index].lstrip().startswith('❯') and is_opening_rule(plain[index - 1]):
             end = next((j for j in range(index + 1, min(len(plain), index + 30)) if is_rule(plain[j])), None)
             if end is not None:
                 boxes.append((index, end))

@@ -155,6 +155,8 @@ class Conductor(unittest.TestCase):
                 self.assertIn('started', out)
                 self.assertIn('"action": "opened"', out)
                 self.assertNotIn('"attach"', out)
+                # Seen in the real run: the launcher's JSON went into the log over 25 lines.
+                self.assertEqual(len(out.splitlines()), 1, out)
                 self.assertTrue(self.new_tabs())
                 # The client is returned to its tab: nothing focuses the new one.
                 self.assertEqual([c for c in self.calls() if c[3:4] == ['go-to-tab-name']][-1][-1], 'Tab #1')

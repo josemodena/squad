@@ -6,7 +6,7 @@ before it is sent, so a lost delivery is found and sent again. The file is
 `<runtime>/pm/relay.jsonl`: one JSON object per line, later lines for an id
 overriding earlier ones, written under `<runtime>/pm/relay.lock`.
 
-    relay.py add --to management|work --kind KIND --file F   (prints the id)
+    relay.py add --to management|work --kind KIND --file F | --text TEXT   (prints the id)
     relay.py sent ID --result delivered|failed
     relay.py seen ID     (before acting: prints new, exit 0, or seen, exit 3)
     relay.py ack ID                                          (after acting on it)
@@ -154,7 +154,9 @@ def main(args=None):
     a = sub.add_parser('add')
     a.add_argument('--to', required=True, choices=sorted(KINDS))
     a.add_argument('--kind', required=True)
-    a.add_argument('--file', required=True)
+    source = a.add_mutually_exclusive_group(required=True)
+    source.add_argument('--file')
+    source.add_argument('--text', help='the message itself, so no file has to be written first')
     s = sub.add_parser('sent')
     s.add_argument('id')
     s.add_argument('--result', required=True, choices=('delivered', 'failed'))
@@ -167,7 +169,8 @@ def main(args=None):
     opts = parser.parse_args(args)
     directory = directory_of(settings(os.environ.get('SQUAD_SETTINGS') or None))
     if opts.command == 'add':
-        print(add(directory, opts.to, opts.kind, Path(opts.file).read_text().rstrip('\n')))
+        text = opts.text if opts.text is not None else Path(opts.file).read_text()
+        print(add(directory, opts.to, opts.kind, text.rstrip('\n')))
     elif opts.command == 'sent':
         sent(directory, opts.id, opts.result)
         print('recorded %s %s' % (opts.id, opts.result))
