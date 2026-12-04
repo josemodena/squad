@@ -29,17 +29,9 @@
   cannot reliably be attributed to overlapping jobs as separate exact costs.
 - Account-specific model aliases may be unavailable elsewhere. Configure models
   that your harness can actually select; do not silently replace an agreed model.
-- Board chat (Claude Code) hides unlabelled text from the screen only: relevance
-  stays the model's judgement, a trivial labelled message shows, tool-call rows
-  stay visible, and the hidden text remains in the transcript and verbose view.
-  Harness messages always show when they start with a known prefix (`API Error`,
-  `Not logged in`, `Invalid API key`, `OAuth token`, `Prompt is too long`,
-  `Credit balance is too low`, `Request timed out`, `You've hit your`,
-  `You've reached your`, `You're out of usage`, `Claude AI usage limit`); one
-  worded otherwise is hidden. A turn that ends on such an error gets no
-  corrective reply; the work log records it as failed.
-  It covers only PM sessions started with `squad start`. See
-  [what it cannot guarantee](../guides/board-chat.md#what-it-cannot-guarantee).
+- The management session's labels (Claude Code, `pm_sessions: two`) are a rule
+  in its role file, not a filter: nothing hides text, so a slip shows, and
+  relevance stays the model's judgement.
 
 Report reproducible issues with harness/version, operating system, a minimal
 configuration and redacted output. Do not upload real checkpoints or credentials.

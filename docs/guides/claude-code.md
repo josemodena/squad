@@ -374,27 +374,18 @@ hold. Remove pending one-shots with
    `<scratch_root>/conductor.wakes`. Release any hold you set in step 1 with
    `squad.sh release` or by removing `<scratch_root>/conductor.hold`.
 
-## Board chat
+## Board chat retired
 
-From 0.9.0 the main Project Manager session can talk to you as a senior product
-manager talks to a board member. With `board_chat: on`, you see a message only
-when its first word is a label: DECISION, WARNING, DONE, STATUS or ANSWER. The
-PM's other text is hidden from the screen and kept in a work log under
-`<scratch_root>/board-chat/log/`, which the hooks write and hand back to the PM
-at session start and after compaction. For example, "Review passed on the export
-piece; merging next" stays in the log, while "DONE: Customers can now download
-their invoices as PDF" shows.
+0.9.x could hide every Project Manager message that did not open with a label.
+That hiding is gone, with its hooks, its two commands and its work log. Every
+message the Project Manager writes now shows. For the same reports without the
+noise, set `pm_sessions: two`: you talk to a management session that writes
+only labelled messages (DECISION, WARNING, DONE, STATUS or ANSWER), while the
+work runs in another tab. For example, "Review passed on the export piece;
+merging next" stays in the work tab, while "DONE: Customers can now download
+their invoices as PDF" reaches you. With one session there are no labels and no
+end-of-day or quiet-days STATUS ask any more; `pm_sessions: two` brings both back.
 
-It is off by default. `/squad:init` proposes it for a new project; switch an
-existing one with `squad board-chat on` and start the PM again with `squad
-start`, which passes the rule as part of its system prompt. `squad board-chat
-off` stops the hiding at once. `squad log` prints the work log, and
-`squad doctor` checks the `jq` and `flock` it needs.
-
-It covers only the PM session that `squad start` launched, never a session you
-open by hand, a subagent or Codex. The [board chat guide](board-chat.md)
-describes the rule, the hooks, the settings and what it cannot guarantee.
-
-**Roll back.** Run `squad board-chat off` in the project and start the PM again.
-To return to 0.8.0 as well, reinstall from the `v0.8.0` tag as described above;
-you may delete `<scratch_root>/board-chat/`.
+A project whose settings still turn board chat on starts as before; the
+session start and `squad doctor` say once which keys are ignored. Delete
+them. [Migration](migration.md#board-chat-retired) has the steps.

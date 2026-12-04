@@ -56,6 +56,16 @@ if [ -z "$settings" ]; then
   exit 0
 fi
 
+# --- settings retired with board chat -----------------------------------------
+
+# A project upgraded from 0.9.x may still set board_chat or board_log_days.
+# They are ignored; one line says so and what replaces them. Python runs only
+# when the file has such a line, and a failure prints nothing.
+if grep -Eq '^(board_chat|board_log_days)[[:space:]]*:' "$settings" 2>/dev/null; then
+  notice="$(SQUAD_SETTINGS="$settings" timeout 10 python3 "$SCRIPTS/pm_sessions.py" _retired </dev/null 2>/dev/null || true)"
+  [ -z "$notice" ] || printf '%s\n\n' "$notice"
+fi
+
 # --- a role squad start launched, a role started by hand, and the tab -------
 
 # pm_sessions.py prints the role line only for the exact launch and session it

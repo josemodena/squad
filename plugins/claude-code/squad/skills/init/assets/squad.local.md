@@ -34,9 +34,10 @@ architecture_reviewer_model: fable
 engineering_reviewer_model: opus
 max_workers: 3
 continuation_mode: native
-# Board chat for the main Project Manager: only labelled messages reach the
-# Decider; the rest goes to a work log. Proposed on for a new project.
-board_chat: on
+# The Project Manager's sessions: one (the default) is the Project Manager
+# alone; two adds a management session the Decider talks to, which reports in
+# labelled messages while the work runs in the other tab.
+pm_sessions: one
 quota_mode: pacing
 conductor_session: claude
 conductor_command: claude

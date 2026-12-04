@@ -68,3 +68,28 @@ request date so replies already posted are included. Route imported replies thro
 Unchanged PM assessments do not repeat automatically. The Project Manager must
 record concrete next work or an owned wait, and act on new replies or changed
 readiness. Keep previous role models, user pauses and unrelated configuration.
+
+## Board chat retired
+
+Board chat (Claude Code, 0.9.0 and 0.9.1) hid every Project Manager message that
+did not open with a label. Its hooks, `squad board-chat`, `squad log` and the
+`board_chat` and `board_log_days` settings are gone. Nothing breaks on the
+upgrade: a project that still sets them starts as before, every message shows,
+and the session start and `squad doctor` each say once which keys are ignored.
+
+1. Update the plugin and start the Project Manager again with `squad start`.
+2. Delete `board_chat` and `board_log_days` from `.claude/squad.local.md`.
+3. Rename `board_status_time` to `status_time` and `board_quiet_days` to
+   `quiet_days`. The old names are read for this release only, and both are
+   used with `pm_sessions: two`.
+4. For labelled reports, set `pm_sessions: two`. You then talk to a management
+   session whose every message opens with DECISION, WARNING, DONE, STATUS or
+   ANSWER, and the work runs in the other tab. The rule lives in that session's
+   role file, so nothing is hidden and a slip shows. With one session there are
+   no labels and no end-of-day or quiet-days STATUS ask any more;
+   `pm_sessions: two` brings both back.
+5. The old work log under `<scratch_root>/board-chat/` is no longer written or
+   read. Housekeeping removes the folder 30 days after its last write; delete it
+   sooner if you do not need it.
+
+Rollback: reinstall 0.9.1 from its tag and put `board_chat: on` back.

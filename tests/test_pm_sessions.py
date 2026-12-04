@@ -289,7 +289,7 @@ class Argv(Fixture):
             return False
         for prefix in ('squad', 'bash ' + scripts + '/squad.sh'):
             self.assertTrue(allowed(prefix + ' board'))
-            for write in (' board restore backup.json --apply', ' board-chat on', ' board-chat off',
+            for write in (' board restore backup.json --apply', ' boards', ' board-x',
                           ' board snapshot', ' board; rm -rf x'):
                 self.assertFalse(allowed(prefix + write), prefix + write)
 

@@ -87,9 +87,11 @@ an explicit existing waiver; otherwise keep the configured policy.
 
 ## Chat with the Decider
 
-When board chat is on, chat with the Decider follows the
-[board chat rule](../../docs/board-chat.md): only a message whose first word is
-DECISION, WARNING, DONE, STATUS or ANSWER is shown, and the rest is your work log.
+With `pm_sessions: two` the Decider talks to the management session, and
+every text it writes follows the rule in the
+[management role](../../docs/roles/pm-management.md): it opens with DECISION,
+WARNING, DONE, STATUS or ANSWER. The work session writes to the Decider only
+through the management session; its own chat is the work log.
 
 ## Main session and native delegation
 

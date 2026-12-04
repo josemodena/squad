@@ -38,34 +38,16 @@ for marketplace, harness, manifest in marketplaces:
                 path = re.search(r'\$\{(?:CLAUDE_)?PLUGIN_ROOT\}/([^\s]+)', hook['command'])
                 check(bool(path and (plugin/path[1]).is_file()), str(plugin)+': missing hook target')
 
-# Board chat (Claude Code): the rule is one short file, passed whole as part of the
-# PM's system prompt, and it defines every label the hooks act on.
-BOARD_LABELS = ('DECISION', 'WARNING', 'DONE', 'STATUS', 'ANSWER')
-# Events whose matcher the harness ignores; a board entry there must not pretend to filter.
-MATCHERLESS = ('UserPromptSubmit', 'Stop', 'MessageDisplay')
+# The labelled-message rule (Claude Code) is one text, the management role file,
+# passed whole as part of that session's system prompt: it defines every label.
+LABELS = ('DECISION', 'WARNING', 'DONE', 'STATUS', 'ANSWER')
 claude = ROOT/'plugins/claude-code/squad'
-rule = claude/'docs/board-chat.md'
+rule = claude/'docs/roles/pm-management.md'
 check(rule.is_file(), 'missing '+str(rule.relative_to(ROOT)))
 if rule.is_file():
     text = rule.read_text()
-    check(len(text) <= 2500, str(rule.relative_to(ROOT))+': over 2,500 characters ('+str(len(text))+')')
-    for label in BOARD_LABELS:
+    for label in LABELS:
         check(re.search(r'(?m)^'+label+r'\b', text) is not None, str(rule.relative_to(ROOT))+': no form for '+label)
-board_hooks = json.loads((claude/'hooks/hooks.json').read_text())['hooks']
-for event, groups in board_hooks.items():
-    for group in groups:
-        if any('/board-' in hook['command'] for hook in group['hooks']):
-            check(len(group['hooks']) == 1, 'hooks.json: a board hook shares its '+event+' entry')
-            check(event not in MATCHERLESS or 'matcher' not in group, 'hooks.json: board '+event+' entry has a matcher the harness ignores')
-# What the Stop hook tells the model (block reasons and notes) names only labels the rule defines.
-stop = claude/'hooks/scripts/board-stop.sh'
-check(stop.is_file(), 'missing '+str(stop.relative_to(ROOT)))
-if stop.is_file():
-    told = re.search(r'(?s)^# --- what the model reads.*?\n(.*?)^# --- end of what the model reads', stop.read_text(), re.M)
-    check(told is not None, str(stop.relative_to(ROOT))+': no "what the model reads" section')
-    for literal in re.findall(r"""'([^']*)'|"([^"]*)\"""", told[1] if told else ''):
-        for word in re.findall(r'\b[A-Z]{2,}\b', re.sub(r'%\w+%', '', ''.join(literal))):
-            check(word in BOARD_LABELS, str(stop.relative_to(ROOT))+': names '+word+', which the rule does not define')
 
 names = subprocess.check_output(['git','ls-files','--cached','--others','--exclude-standard','-z'],cwd=ROOT).decode().split('\0')
 files = [ROOT/n for n in sorted(set(names)) if n and (ROOT/n).is_file()]
@@ -75,6 +57,16 @@ patterns = {
     'credential-shaped token': re.compile(r'gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|sk-(?:proj-)?[A-Za-z0-9_-]{40,}'),
     'private key': re.compile('-----BEGIN ' + r'(?:RSA |OPENSSH |EC )?PRIVATE KEY-----'),
 }
+# Board chat is retired. Its files, commands and settings are named only where
+# history is kept (the changelog, release notes) or where an old project is
+# told they are gone (the migration notice, its doctor note and their tests).
+RETIRED = re.compile(r'board-(?:chat|display|prompt|stop|failure|precompact|session)\.sh|lib/board\.sh|'
+                     r'docs/board-chat\.md|guides/board-chat\.md|squad board-chat|\bboard-chat (?:on|off|status)\b|MessageDisplay|squad log\b|'
+                     r'board_chat|board_log_days|SQUAD_BOARD_(?:STATE|CHAT|LOG_DAYS|STATUS_TIME|QUIET_DAYS)|test_board_(?:chat|finish|harness|hide_and_log|session|stop)')
+RETIRED_ALLOWED = {'CHANGELOG.md', 'tools/check-repo.py', 'docs/guides/migration.md', 'bin/squad',
+                   'plugins/claude-code/squad/scripts/pm_sessions.py', 'plugins/claude-code/squad/hooks/scripts/session-start.sh',
+                   'plugins/claude-code/squad/scripts/selftest.sh', 'tests/test_settings.py', 'tests/test_pm_role.py',
+                   'plugins/claude-code/squad/skills/init/SKILL.md'}
 for path in files:
     check(not path.is_symlink(), str(path.relative_to(ROOT))+': packaged symlink requires review')
     try:
@@ -85,6 +77,10 @@ for path in files:
     for label, pattern in patterns.items():
         if pattern.search(text):
             errors.append(str(path.relative_to(ROOT))+': '+label)
+    relative = str(path.relative_to(ROOT))
+    if relative not in RETIRED_ALLOWED and not relative.startswith('docs/releases/'):
+        found = RETIRED.search(text)
+        check(found is None, relative+': names '+(found[0] if found else '')+', which board chat took with it')
     if path.suffix != '.md':
         continue
     # Strip fenced code and inline code before examining literal Markdown links.

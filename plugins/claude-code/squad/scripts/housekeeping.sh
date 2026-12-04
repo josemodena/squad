@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Squad housekeeping. Prune worktrees, delete branches already merged into
-# main, clear the scratch directories of branches that no longer exist, prune
-# the board chat work log past its retention, prune the Docker build cache and
+# main, clear the scratch directories of branches that no longer exist, remove
+# the state board chat left once it is 30 days old, prune the Docker build cache and
 # anonymous dangling volumes, list old transcripts with their size, and report
 # what disk is left.
 #
@@ -248,19 +248,24 @@ EOL
   [ -n "$dangling" ] || printf '  no dangling volumes\n'
 fi
 
-# --- 3c. the board chat work log --------------------------------------------
+# --- 3c. the state board chat left -----------------------------------------
 
-# Day logs past board_log_days and leftovers of interrupted messages; a board
-# chat session start prunes the same on its own (docs/board-chat.md).
+# Board chat is retired; 0.9.x kept its work log under <scratch_root>/board-chat.
+# The folder goes 30 days after anything in it was last written, so a log read
+# back after the upgrade is still there for a month.
 board_state="$SCRATCH_ROOT/board-chat"
-squad_say "Board chat work log under $board_state"
+squad_say "State board chat left under $board_state"
 if [ ! -d "$board_state" ]; then
-  printf '  none: board chat has not run here\n'
+  printf '  none\n'
+elif [ -n "$(find "$board_state" -newermt '30 days ago' -print -quit 2>/dev/null)" ]; then
+  printf '  kept: written in the last 30 days; it goes 30 days after the last write\n'
+elif [ "$DRY_RUN" -eq 1 ]; then
+  printf '  would remove %s (%s)\n' "$board_state" "$(du -sh "$board_state" 2>/dev/null | cut -f1)"
+elif chmod -R u+w "$board_state" 2>/dev/null; rm -rf "$board_state" 2>/dev/null; then
+  printf '  removed %s\n' "$board_state"
 else
-  # shellcheck source=lib/board.sh
-  pruned="$(. "$SCRIPT_DIR/lib/board.sh" && BOARD_STATE="$board_state" \
-    && board_prune "$SQUAD_BOARD_LOG_DAYS" "$([ "$DRY_RUN" -eq 1 ] && echo --dry-run || echo --verbose)")" || true
-  printf '%s\n' "${pruned:-  nothing older than $SQUAD_BOARD_LOG_DAYS days, and no leftovers}"
+  FAILED=$((FAILED + 1))
+  printf '  could not remove %s\n' "$board_state"
 fi
 
 # --- 4. old transcripts, listed and never deleted ---------------------------

@@ -83,8 +83,8 @@ def in_file(config, key):
         lines = Path(config.get('settings_file') or '').read_text().splitlines()
     except OSError:
         return None
-    for line in lines[1:] if lines and lines[0] == '---' else []:
-        if line == '---':
+    for line in lines[1:] if lines and lines[0].rstrip() == '---' else []:
+        if line.rstrip() in ('---', '...'):
             break
         name, sep, value = line.partition(':')
         if sep and name == key:
@@ -159,7 +159,7 @@ def work_prompt(config, topic):
 def management_settings(directory):
     return {'crossSessionInbound': 'accept', 'agentPushNotifEnabled': True, 'permissions': {'allow': [
         # The board is read in its one exact form: a prefix would also allow
-        # `board restore` and `board-chat on|off`, which change state.
+        # `board restore` and `board snapshot`, which change state.
         'Read(/%s/**)' % directory, 'Bash(bash %s/squad.sh board)' % SCRIPTS,
         'Bash(bash %s/squad.sh relay *)' % SCRIPTS, 'Bash(squad relay *)', 'Bash(squad board)',
         'Bash(squad alert *)', 'Bash(gh issue view *)', 'PushNotification', 'SendMessage', 'ListAgents',
@@ -193,15 +193,9 @@ def new_record(config, role, session, resume_id, topic):
               else config.get('work_permission_mode') or None,
               'remote_control': role == 'management', 'settings_file': None,
               'role_file': str(directory / (role + '.md')) if two else None,
-              'wait_for': str(directory / 'management.json') if role == 'work' else None,
-              'board_rule': None, 'board_state': None}
+              'wait_for': str(directory / 'management.json') if role == 'work' else None}
     if role == 'management':
         record['settings_file'] = str(directory / 'management-settings.json')
-    if role == 'single' and meeting.board_chat(config):
-        # Board chat stays as in 0.9.1 for the one-session PM until it is retired.
-        board = {'kind': 'pm', 'harness': 'claude-code'}
-        meeting.board_settings(board, config, SCRIPTS)
-        record.update(board_rule=board['board_chat_rule'], board_state=board['board_state'])
     record['prompt'] = None if resume_id else GREETING if role == 'management' else work_prompt(config, topic)
     return record
 
@@ -218,9 +212,8 @@ def argv(record):
         args += ['--permission-mode', record['permission_mode']]
     if record.get('remote_control'):
         args += ['--remote-control', record['name']]
-    for path in (record.get('board_rule'), record.get('role_file')):
-        if path:
-            args += ['--append-system-prompt-file', path]
+    if record.get('role_file'):
+        args += ['--append-system-prompt-file', record['role_file']]
     if record.get('prompt') and not record.get('resume'):
         args.append(record['prompt'])
     return args
@@ -232,8 +225,6 @@ def environment(record, base):
     env.update(SQUAD_PM_ROLE=record['role'], SQUAD_PM_LAUNCH=record['launch_id'],
                SQUAD_SETTINGS=record['squad_settings'], SQUAD_PROJECT_DIR=record['project'],
                SQUAD_RUNTIME_DIR=record['runtime_dir'])
-    if record.get('board_state'):
-        env['SQUAD_BOARD_STATE'] = record['board_state']
     return env
 
 
@@ -720,6 +711,7 @@ def hook_config():
     config = settings(os.environ.get('SQUAD_SETTINGS') or None)
     config.setdefault('project_dir', os.environ.get('SQUAD_PROJECT_DIR') or os.environ.get('CLAUDE_PROJECT_DIR')
                       or os.getcwd())
+    config.setdefault('settings_file', os.environ.get('SQUAD_SETTINGS') or '')
     return config
 
 
@@ -814,7 +806,54 @@ def prompt_hook(raw):
 
 
 def setting(config, key, default):
+    # board_status_time and board_quiet_days (0.9.x) are read for one release.
     return str(config.get(key) or config.get('board_' + key) or default).strip()
+
+
+# Settings of board chat, retired: read without error, ignored, named once.
+RETIRED = ('board_chat', 'board_log_days')
+RENAMED = {'board_status_time': 'status_time', 'board_quiet_days': 'quiet_days'}
+
+
+def file_keys(config):
+    """The keys the settings file's front matter itself sets."""
+    try:
+        lines = Path(config.get('settings_file') or '').read_text().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return set()
+    keys = set()
+    for line in lines[1:] if lines and lines[0].rstrip() == '---' else []:
+        if line.rstrip() in ('---', '...'):
+            break
+        name, sep, _ = line.partition(':')
+        if sep and name and not name[0].isspace():
+            keys.add(name.strip())
+    return keys
+
+
+def retired_notice(config):
+    """One line naming the retired board chat keys this project still sets, or ''."""
+    found = [key for key in RETIRED if key in file_keys(config)]
+    if not found:
+        return ''
+    return ('board chat is retired: %s in %s %s ignored, so delete %s. Every Project Manager message shows now; '
+            'set pm_sessions: two for a management session that reports to you in labelled messages.'
+            % (' and '.join(found), '/'.join(Path(config.get('settings_file') or 'squad.local.md').parts[-2:]),
+               'is' if len(found) == 1 else 'are', 'it' if len(found) == 1 else 'them'))
+
+
+def renamed_notes(config):
+    """A line per renamed key this project still sets: read for this release only."""
+    present = file_keys(config)
+    try:
+        two = mode(config) == 'two'
+    except ValueError:
+        two = False
+    first = ('%s is read as %s for this release; rename it' if two else
+             '%s is read as %s for this release, and only with pm_sessions: two; with one session it does nothing')
+    return [first % (old, new) for old, new in RENAMED.items() if old in present and new not in present] + [
+            '%s is ignored because %s is set; delete it' % (old, new)
+            for old, new in RENAMED.items() if old in present and new in present]
 
 
 def quiet(items, when, days):
@@ -944,7 +983,8 @@ def status(config):
 
 def main(args=None):
     args = sys.argv[1:] if args is None else args
-    hooks = {'_hook': hook, '_prompt': prompt_hook, '_stop': stop_hook, '_end': lambda raw: session_end()}
+    hooks = {'_hook': hook, '_prompt': prompt_hook, '_stop': stop_hook, '_end': lambda raw: session_end(),
+             '_retired': lambda raw: retired_notice(hook_config())}
     if args[:1] and args[0] in hooks:
         try:
             line = hooks[args[0]](sys.stdin.read() if not sys.stdin.isatty() else '')
