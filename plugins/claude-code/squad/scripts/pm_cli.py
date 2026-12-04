@@ -10,6 +10,7 @@ checks `squad doctor` adds for them. No command here sends anything to a model.
 """
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -142,6 +143,16 @@ def set_hold(config, at):
     return 'Conductor hold set: nothing is started or woken until squad start.'
 
 
+def stop_wait(default=10.0):
+    """Seconds squad stop waits for closed conversations to end: SQUAD_PM_STOP_WAIT when it is a
+    finite number from 0 up, else the default (read after the tabs close, so it must never raise)."""
+    try:
+        value = float(os.environ.get('SQUAD_PM_STOP_WAIT') or default)
+    except ValueError:
+        return default
+    return value if math.isfinite(value) and value >= 0 else default
+
+
 def stop(config, force=False):
     at = time.time()
     print(set_hold(config, at))
@@ -181,7 +192,7 @@ def stop(config, force=False):
             ending.append((role, record))
     print('Closed: %s.' % (', '.join(closed) if closed else 'no tab was open'))
     # A closed tab's Claude Code takes a moment to exit; until it has, squad status says live.
-    wait = float(os.environ.get('SQUAD_PM_STOP_WAIT') or 10)
+    wait = stop_wait()
     deadline = time.monotonic() + wait
     while any(pm.live(record) for _, record in ending) and time.monotonic() < deadline:
         time.sleep(0.2)

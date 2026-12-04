@@ -245,6 +245,21 @@ class TheProjectManagerSessions(unittest.TestCase):
         lines = self.squad('status').stderr
         self.assertIn('work: tab lead, name demo-work, dead', lines)
 
+    def test_stop_with_a_wait_that_is_not_a_number_uses_the_default(self):
+        # The tabs are closed before the wait is read: a bad setting must not crash after that.
+        pid = subprocess.run(['bash', '-c', 'sleep 0.5 >/dev/null 2>&1 & echo $!'], capture_output=True, text=True)
+        pid = int(pid.stdout)
+        started = Path('/proc/%d/stat' % pid).read_text().rsplit(')', 1)[1].split()[19]
+        self.role('work', True, 5, pid=pid, pid_started=started)
+        self.activity('w-1', 105, pending_background=0, pending_crons=0)
+        for value in ('soon', '-3', 'nan', 'inf'):
+            with self.subTest(value=value):
+                self.stop_wait = value
+                result = self.squad('stop')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn('Traceback', result.stderr)
+                self.assertIn('stay resumable', result.stdout)
+
     def test_start_prints_foreign_hold(self):
         self.zellij([{'id': 0, 'name': 'Tab #1', 'pane': 0}])
         self.assertEqual(self.squad('hold', 'the decider is away').returncode, 0)

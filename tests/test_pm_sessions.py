@@ -36,7 +36,8 @@ if args[:1] == ['list-sessions']:
         print(n + ' [Created 1h ago]' + (' (EXITED - attach to resurrect)' if s.get('exited') else ''))
     sys.exit(0 if st['sessions'] else 1)
 if args[:2] == ['attach', '--create-background']:
-    s = st['sessions'].setdefault(args[2], {'tabs': [{'id': 0, 'name': 'Tab #1', 'pane': 0}], 'clients': []})
+    fresh = json.loads(os.environ.get('FAKE_NEW_SESSION') or '[{"id": 0, "name": "Tab #1", "pane": 0}]')
+    s = st['sessions'].setdefault(args[2], {'tabs': fresh, 'clients': []})
     if s.get('exited') and os.environ.get('FAKE_RESTORE_DELAY'):
         s['hidden_reads'] = int(os.environ['FAKE_RESTORE_DELAY'])
     s['exited'] = False
@@ -57,7 +58,10 @@ if cmd == 'list-panes' and s.get('hidden_reads'):
     save()
     print(json.dumps([{'id': 0, 'is_plugin': False, 'tab_id': 0, 'tab_name': 'Tab #1'}]))
 elif cmd == 'list-panes':
-    panes = [{'id': t['pane'], 'is_plugin': False, 'tab_id': t['id'], 'tab_name': t['name']} for t in s['tabs']]
+    panes = [{'id': pane, 'is_plugin': False, 'tab_id': t['id'], 'tab_name': t['name'],
+              'terminal_command': ' '.join(t['command']) if t.get('command') else None,
+              'exited': bool(t.get('exited'))}
+             for t in s['tabs'] for pane in [t['pane']] + t.get('more_panes', [])]
     panes += [{'id': 0, 'is_plugin': True, 'tab_id': t['id'], 'tab_name': t['name']} for t in s['tabs'][:1]]
     print(json.dumps(panes))
 elif cmd == 'list-clients':
@@ -74,6 +78,8 @@ elif cmd == 'new-tab':
         seen = json.load(open(record)) if os.path.exists(record) else None
     s['tabs'].append({'id': tid, 'name': rest[rest.index('--name') + 1], 'pane': tid + 100,
                       'command': command, 'seen_record': seen})
+    if os.environ.get('FAKE_SPLIT_FIRST_TAB'):
+        s['tabs'][0].setdefault('more_panes', []).append(tid + 900)
     for c in s['clients']:
         c['pane'] = tid + 100
     save()
@@ -445,15 +451,117 @@ class Reconcile(Fixture):
         self.assertLess(attach, panes)
         self.assertEqual([t['name'] for t in self.tabs()], ['Tab #1', 'lead', 'board'])
 
+    def created(self, tabs=None):
+        """The launcher's own session is not there yet; another one is, so the listing succeeds."""
+        state = self.zstate()
+        state['sessions'] = {'other': state['sessions'].pop('claude')}
+        self.zstate(state)
+        if tabs is not None:
+            os.environ['FAKE_NEW_SESSION'] = json.dumps(tabs)
+
     def test_created_session_loses_its_empty_default_tab(self):
         # Seen with real zellij: attach --create-background opens a shell tab, Tab #1, which
         # a newcomer then finds beside the two conversations.
-        state = self.zstate()
-        del state['sessions']['claude']
-        self.zstate(state)
+        self.created()
         self.start(background=True)
         self.assertEqual([t['name'] for t in self.tabs()], ['lead', 'board'])
         self.assertEqual([c[-1] for c in self.actions('close-tab-by-id')], ['0'])
+
+    def test_created_tab_running_a_command_is_kept(self):
+        # A default layout may start a command in its first tab: that is not an empty shell.
+        self.created([{'id': 0, 'name': 'Tab #1', 'pane': 0, 'command': ['htop']}])
+        self.start(background=True)
+        self.assertEqual(self.actions('close-tab-by-id'), [])
+        self.assertEqual([t['name'] for t in self.tabs()], ['Tab #1', 'lead', 'board'])
+
+    def test_created_session_with_two_tabs_keeps_both(self):
+        self.created([{'id': 0, 'name': 'Tab #1', 'pane': 0}, {'id': 1, 'name': 'Tab #2', 'pane': 1}])
+        self.start(background=True)
+        self.assertEqual(self.actions('close-tab-by-id'), [])
+
+    def test_created_tab_with_an_exited_pane_or_a_role_name_is_kept(self):
+        for tab in ({'id': 0, 'name': 'Tab #1', 'pane': 0, 'exited': True},
+                    {'id': 0, 'name': 'board', 'pane': 0}):
+            with self.subTest(tab=tab):
+                self.zstate({'sessions': {'other': {'tabs': [], 'clients': []}}, 'next': 5})
+                (self.directory() / 'management.json').unlink(missing_ok=True)
+                (self.directory() / 'work.json').unlink(missing_ok=True)
+                os.environ['FAKE_NEW_SESSION'] = json.dumps([tab])
+                try:
+                    self.start(background=True)
+                except ValueError:
+                    pass   # a bare tab with a role's name is refused as ambiguous: also fine
+                self.assertEqual(self.actions('close-tab-by-id'), [])
+
+    def test_created_tab_that_a_role_record_names_is_kept(self):
+        self.created()
+        self.put_record('single', tab_id=0, **self.live())   # a record of the other mode
+        self.start(background=True)
+        self.assertEqual(self.actions('close-tab-by-id'), [])
+        self.assertIn('Tab #1', [t['name'] for t in self.tabs()])
+
+    def test_created_tab_that_changed_before_the_close_is_kept(self):
+        # Re-read just before closing: a pane split into the tab meanwhile means it is in use.
+        self.created()
+        os.environ['FAKE_SPLIT_FIRST_TAB'] = '1'
+        self.start(background=True)
+        self.assertEqual(self.actions('close-tab-by-id'), [])
+
+    def test_a_failed_session_listing_closes_nothing(self):
+        # zellij list-sessions exits non-zero (here: no session at all); that does not prove
+        # the session was created by this run, so its tabs are never closed.
+        state = self.zstate()
+        del state['sessions']['claude']
+        self.zstate(state)
+        result = self.start(background=True)
+        self.assertEqual(self.actions('close-tab-by-id'), [])
+        self.assertEqual([t['name'] for t in self.tabs()], ['Tab #1', 'lead', 'board'])
+        self.assertNotEqual(result['session'], 'created')
+
+    def test_two_starts_racing_on_a_new_session_close_nothing(self):
+        # Both listed the sessions before either created it, so both believe they created it.
+        # The first opened work and then failed; the second, after the lock, must not close
+        # the first run's tab nor the shell tab beside it.
+        self.created()
+        real = pm.sessions
+        first = []
+
+        def listing():
+            if not first:
+                first.append(1)
+                return {'other': False}
+            return real()
+        state = self.zstate()
+        state['sessions']['claude'] = {'clients': [], 'tabs': [
+            {'id': 0, 'name': 'Tab #1', 'pane': 0},
+            {'id': 3, 'name': 'lead', 'pane': 103, 'command': ['python3', 'pm_sessions.py', '_run', 'work']}]}
+        self.zstate(state)
+        self.put_record('work', tab_id=3, **self.live())
+        with patch.object(pm, 'sessions', listing):
+            result = self.start(background=True)
+        self.assertEqual(result['session'], 'created')
+        self.assertEqual(self.actions('close-tab-by-id'), [])
+        self.assertEqual(sorted(t['name'] for t in self.tabs()), ['Tab #1', 'board', 'lead'])
+
+    def test_racing_start_after_the_shell_tab_went_closes_nothing(self):
+        # The first run already closed the shell tab: the one tab left is the first run's role tab.
+        self.created()
+        real = pm.sessions
+        first = []
+
+        def listing():
+            if not first:
+                first.append(1)
+                return {'other': False}
+            return real()
+        state = self.zstate()
+        state['sessions']['claude'] = {'clients': [], 'tabs': [
+            {'id': 3, 'name': 'lead', 'pane': 103, 'command': ['python3', 'pm_sessions.py', '_run', 'work']}]}
+        self.zstate(state)
+        self.put_record('work', tab_id=3, **self.live())
+        with patch.object(pm, 'sessions', listing):
+            self.start(background=True)
+        self.assertEqual(self.actions('close-tab-by-id'), [])
 
     def test_dead_record_never_closes_a_tab_that_is_not_its_own(self):
         # One mode: a dead single record for tab 1; tab 7 of the same name is someone else's.

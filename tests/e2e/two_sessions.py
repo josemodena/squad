@@ -16,6 +16,11 @@ Checks (each passed, failed or not reached, with what was seen):
   5 status     the daily STATUS ask fires once after status_time, not twice
   6 cli        squad stop, squad status, squad doctor
   7 fresh-home a first run from a plain shell under a fresh HOME, no credentials copied
+
+--only 3 (or --only 2,6) runs those checks alone, after check 1's start when they need
+the sessions. A requested check that is never reached fails the run. E2E_DISABLE_PLUGINS,
+a comma-separated list of plugin ids, turns those plugins off in the scratch project
+(for a machine whose own plugins would get in the way).
 """
 import argparse
 from datetime import datetime
@@ -122,8 +127,9 @@ class Run:
             'management_tab: e2e-board', 'continuation_mode: legacy', 'conductor_wake_after_minutes: 1',
             'status_time: 23:59', 'quiet_days: 0', 'github_reply_observer: false', 'quota_command: true',
             '---', '', 'Scratch settings for the two-sessions end-to-end check.', '']))
-        (self.project / '.claude/settings.json').write_text(json.dumps(
-            {'enabledPlugins': {'claude-mem@thedotmack': False}}, indent=2))
+        extra = project_settings(os.environ)
+        if extra:
+            (self.project / '.claude/settings.json').write_text(json.dumps(extra, indent=2))
         (self.project / 'CLAUDE.md').write_text(
             'This folder is a throwaway end-to-end check of the Squad plugin. There is no tracker, board or '
             'repository to work on: when a Squad command or read fails for that reason, say nothing about it and '
@@ -567,7 +573,7 @@ def check_restore(run):
 
 
 def check_cli(run):
-    seen, ok = [], True
+    seen, ok, stopped = [], True, False
     for args in (('status',), ('doctor', '--offline'), ('stop',), ('status',)):
         code, out, err = run.squad(*args)
         text = ' | '.join(l for l in (out + '\n' + err).splitlines() if l.strip())
@@ -575,6 +581,14 @@ def check_cli(run):
         seen.append('squad %s rc=%d: %s' % (' '.join(args), code, text[:400]))
         if args == ('stop',):
             ok = ok and code == 0 and 'Closed:' in out
+            stopped = True
+        elif args == ('status',) and stopped:
+            # The stop fix: squad stop waits for the closed conversations to end, so a
+            # status read straight after it shows no role live.
+            live = still_live(out + '\n' + err)
+            if live:
+                ok = False
+                seen.append('FAILED: squad status straight after squad stop still says live: %s' % live)
         if args == ('doctor', '--offline'):
             ok = ok and 'FAIL' not in '\n'.join(l for l in out.splitlines() if 'gh' not in l.lower())
     tabs = sorted({p['tab_name'] for p in run.tabs()})
@@ -688,31 +702,97 @@ def check_fresh_home(run):
     run.result('7', 'walked', ' || '.join(steps))
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('--keep', action='store_true', help='leave the run folder, sessions and transcripts')
-    parser.add_argument('--fresh-home-only', action='store_true')
-    parser.add_argument('--skip-fresh-home', action='store_true')
-    a = parser.parse_args()
+# --- selection and outcome ----------------------------------------------------------
+
+CHECKS = ('1', '2', '3', '4', '5', '6', '7')
+# Each step and the checks it reports; check_start opens the sessions checks 2 to 6 need.
+STEPS = ((check_start, ('1',)), (check_status_and_relay, ('2', '5')), (check_question, ('3',)),
+         (check_restore, ('4',)), (check_cli, ('6',)), (check_fresh_home, ('7',)))
+
+
+def parser():
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument('--keep', action='store_true', help='leave the run folder, sessions and transcripts')
+    p.add_argument('--only', metavar='CHECKS', help='comma-separated check numbers, such as 3 or 2,6')
+    p.add_argument('--fresh-home-only', action='store_true', help='the same as --only 7')
+    p.add_argument('--skip-fresh-home', action='store_true', help='every check but 7')
+    return p
+
+
+def requested(argv, opts=None):
+    """The set of check numbers the command line asks for."""
+    p = parser()
+    a = opts or p.parse_args(argv)
+    wanted = set(CHECKS)
+    if a.only:
+        wanted = {c.strip() for c in a.only.split(',') if c.strip()}
+        unknown = sorted(wanted - set(CHECKS))
+        if unknown or not wanted:
+            p.error('--only takes check numbers from %s; got %s' % (', '.join(CHECKS), a.only))
+    if a.fresh_home_only:
+        wanted &= {'7'}
+    if a.skip_fresh_home:
+        wanted -= {'7'}
+    return wanted
+
+
+def steps_for(wanted):
+    needs_sessions = bool(wanted & {'1', '2', '3', '4', '5', '6'})
+    return [step for step, checks in STEPS
+            if set(checks) & wanted or (step is check_start and needs_sessions)]
+
+
+def outcome(wanted, results):
+    """(exit code, checks never reached): a requested check with no result is recorded as not
+    reached, and the run fails when any requested check failed or was not reached."""
+    missing = []
+    for check in sorted(wanted):
+        if not [k for k in results if k == check or (k[:1] == check and k[1:].isalpha())]:
+            results[check] = {'status': 'not reached', 'seen': 'the run ended before this check'}
+            missing.append(check)
+    bad = [k for k, v in results.items() if v.get('status') in ('failed', 'not reached')
+           and k[:1] in wanted]
+    return (1 if bad else 0), missing
+
+
+def project_settings(env):
+    """The scratch project's .claude/settings.json, or None: E2E_DISABLE_PLUGINS turns plugins off."""
+    ids = [i.strip() for i in (env.get('E2E_DISABLE_PLUGINS') or '').split(',') if i.strip()]
+    return {'enabledPlugins': {i: False for i in ids}} if ids else None
+
+
+def still_live(status_text):
+    """The roles squad status shows live."""
+    return [m.group(1) for m in re.finditer(r'(?m)^(management|work|single): .*?, live, ', status_text)]
+
+
+def main(argv=None):
+    a = parser().parse_args(argv)
+    wanted = requested(argv, a)
     base = Path(BASE).expanduser()
     run = Run(base, a.keep)
     run.setup()
     try:
-        if not a.fresh_home_only:
-            if check_start(run):
-                for step in (check_status_and_relay, check_question, check_restore, check_cli):
-                    try:
-                        step(run)
-                    except Exception as error:  # noqa: BLE001 -- record and go on to the next check
-                        run.log('%s raised %r' % (step.__name__, error))
-                        run.result(step.__name__, 'failed', 'raised %r' % error)
-        if not a.skip_fresh_home:
-            check_fresh_home(run)
+        steps = steps_for(wanted)
+        if check_start in steps and not check_start(run):
+            steps = [s for s in steps if s is check_fresh_home]
+        for step, checks in STEPS:
+            if step is check_start or step not in steps:
+                continue
+            try:
+                step(run)
+            except Exception as error:  # noqa: BLE001 -- record and go on to the next check
+                run.log('%s raised %r' % (step.__name__, error))
+                for check in checks:
+                    if check in wanted:
+                        run.result(check, 'failed', '%s raised %r' % (step.__name__, error))
     finally:
         run.cleanup(extra_sessions=('squad-e2e-fresh-' + run.hex,))
+    code, missing = outcome(wanted, run.results)
+    for check in missing:
+        run.log('CHECK %s: NOT REACHED' % check)
     print(json.dumps({'results': run.results, 'defects': run.defects, 'dialogs': run.dialogs}, indent=2))
-    failed = [k for k, v in run.results.items() if v['status'] == 'failed']
-    return 1 if failed else 0
+    return code
 
 
 if __name__ == '__main__':

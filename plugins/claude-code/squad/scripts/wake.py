@@ -985,6 +985,19 @@ def pm_role(config, session_id):
     return role if record.get('launch_id') == launch and record.get('session_id') == session_id else None
 
 
+def screen_name(config, record):
+    """The name the launcher gave this record's session (-n NAME), or None.
+
+    Only a role the launcher recorded for this very session counts: its record
+    names the same session id."""
+    role = record.get('role')
+    if role not in ('work', 'single'):
+        return None
+    launched = pm_record(config, role) or {}
+    name = launched.get('name')
+    return name if launched.get('session_id') == record.get('session_id') and isinstance(name, str) and name else None
+
+
 def work_session(config):
     """The zellij session the work (or single) role runs in, from its record; else conductor_session."""
     role = 'work' if str(config.get('pm_sessions') or '').strip().lower() == 'two' else 'single'
@@ -1222,22 +1235,27 @@ def is_rule(text):
 
 # A session started with -n NAME (the two-session launcher names both) draws
 # the name in the top rule of its input box: a run of rule characters, the
-# name, and one or more rule characters. Only the opening rule may carry it.
-LABELLED_RULE = re.compile(r'[─━]{10,} \S+ [─━]+')
+# name, and one or more rule characters. Only the opening rule may carry it,
+# and only the name of the session the record belongs to (see screen_name):
+# any other label, such as a build tool's banner, is not an input box.
+LABELLED_RULE = re.compile(r'[─━]{10,} (\S+) [─━]+')
 
 
-def is_opening_rule(text):
-    return is_rule(text) or bool(LABELLED_RULE.fullmatch(text.strip()))
+def is_opening_rule(text, name=None):
+    if is_rule(text):
+        return True
+    labelled = LABELLED_RULE.fullmatch(text.strip())
+    return bool(name and labelled and labelled.group(1) == name)
 
 
-def classify_screen(dump):
+def classify_screen(dump, name=None):
     """What the harness's pane shows: idle, typed, busy, limit, dialog or unknown.
 
     Returns (state, detail). Only "idle" lets a wake be typed. The checks read
     Claude Code's terminal interface, which is not a documented contract, so
     anything not recognised stops the wake.
     """
-    state, detail, _typed = read_screen(dump)
+    state, detail, _typed = read_screen(dump, name)
     return state, detail
 
 
@@ -1290,7 +1308,7 @@ def dialog_marker(text, below=False):
     return None
 
 
-def read_screen(dump):
+def read_screen(dump, name=None):
     """classify_screen, plus the text the input box holds ('' when none).
 
     The input box counts only in the idle layout, and anything else fails
@@ -1311,10 +1329,10 @@ def read_screen(dump):
         return 'unknown', 'the pane is blank', ''
     tail = '\n'.join(plain[-DIALOG_SCAN_LINES:])
     if 'esc to interrupt' in tail.lower():
-        return 'busy', 'the pane shows a turn running (esc to interrupt)', box_text(lines, plain)
+        return 'busy', 'the pane shows a turn running (esc to interrupt)', box_text(lines, plain, name)
     if re.search(r'Usage limit reached|Continuing automatically at|Continuing shortly', tail):
-        return 'limit', 'the pane shows the harness waiting for a usage limit to reset', box_text(lines, plain)
-    boxes = input_boxes(plain)
+        return 'limit', 'the pane shows the harness waiting for a usage limit to reset', box_text(lines, plain, name)
+    boxes = input_boxes(plain, name)
     if not boxes:
         return 'dialog', 'no empty input prompt is visible: a dialog, a menu or another program may be in front', ''
     if len(boxes) > 1:
@@ -1364,23 +1382,23 @@ def agent_panel(after):
     return end - start
 
 
-def input_boxes(plain):
+def input_boxes(plain, name=None):
     """Every candidate input box: a rule, a line that starts with the prompt
     sign, any continuation lines, then another rule within 30 lines.
     Returns a list of (first line, closing rule), top to bottom."""
     boxes = []
     for index in range(1, len(plain)):
-        if plain[index].lstrip().startswith('❯') and is_opening_rule(plain[index - 1]):
+        if plain[index].lstrip().startswith('❯') and is_opening_rule(plain[index - 1], name):
             end = next((j for j in range(index + 1, min(len(plain), index + 30)) if is_rule(plain[j])), None)
             if end is not None:
                 boxes.append((index, end))
     return boxes
 
 
-def input_box(plain):
+def input_box(plain, name=None):
     """The last candidate input box, or None (used only to report what a box
     holds, never to decide that typing is safe)."""
-    boxes = input_boxes(plain)
+    boxes = input_boxes(plain, name)
     return boxes[-1] if boxes else None
 
 
@@ -1394,8 +1412,8 @@ def typed_in(lines, box):
     return typed
 
 
-def box_text(lines, plain):
-    box = input_box(plain)
+def box_text(lines, plain, name=None):
+    box = input_box(plain, name)
     return typed_in(lines, box) if box else ''
 
 
@@ -1421,7 +1439,7 @@ def tab_panes(session, tab):
     return [p for p in panes if p.get('tab_name') == tab and not p.get('is_plugin') and not p.get('exited')]
 
 
-def screen_read(session, pane):
+def screen_read(session, pane, name=None):
     """(state, detail, text in the input box) of the pane."""
     try:
         out = zellij(session, 'dump-screen', '--ansi', '--pane-id', 'terminal_%s' % pane)
@@ -1429,11 +1447,11 @@ def screen_read(session, pane):
         return 'unknown', 'the pane could not be read', ''
     if out.returncode != 0:
         return 'unknown', 'the pane could not be read', ''
-    return read_screen(out.stdout)
+    return read_screen(out.stdout, name)
 
 
-def screen(session, pane):
-    state, detail, _typed = screen_read(session, pane)
+def screen(session, pane, name=None):
+    state, detail, _typed = screen_read(session, pane, name)
     return state, detail
 
 
@@ -1441,7 +1459,7 @@ class ScreenChanged(Exception):
     """The pane no longer showed the pasted text alone after the paste."""
 
 
-def type_into(session, pane, text):
+def type_into(session, pane, text, name=None):
     """Paste the text, check the pane again, and only then press Enter.
 
     The order is: paste, pause, read the pane, press Enter at once. Enter is
@@ -1461,7 +1479,7 @@ def type_into(session, pane, text):
     if zellij(session, 'paste', '--pane-id', pane_id, text).returncode != 0:
         raise RuntimeError('zellij could not paste into %s' % pane_id)
     time.sleep(env_seconds('SQUAD_CONDUCTOR_TYPE_PAUSE', 0.5))
-    state, detail, shown = screen_read(session, pane)
+    state, detail, shown = screen_read(session, pane, name)
     if state != 'typed' or not same_text(shown, text):
         if same_text(shown, text):
             left = 'the pasted text was left in the input box, unsubmitted'
@@ -1561,19 +1579,20 @@ def deliver(config, session, tab, record, text, dry_run, summary):
         return 'skip', '%s, but nothing is In progress on the board' % summary, False
     summary = '%s with %d In progress' % (summary, in_progress)
     pane = str(record.get('zellij_pane'))
-    state, detail = screen(session, pane)
+    name = screen_name(config, record)
+    state, detail = screen(session, pane, name)
     if state != 'idle':
         return 'busy', '%s, but not typing: %s' % (summary, detail), False
     if dry_run:
         return 'dry-run', 'would type the resume message into pane %s of tab %r: %s' % (pane, tab, summary), False
     try:
-        type_into(session, pane, text)
+        type_into(session, pane, text, name)
     except ScreenChanged as error:
         return 'failed', '%s; %s' % (error, summary), 'pasted'
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
         return 'failed', '%s; %s' % (summary, error), False
     time.sleep(env_seconds('SQUAD_CONDUCTOR_VERIFY_PAUSE', 2))
-    after, _ = screen(session, pane)
+    after, _ = screen(session, pane, name)
     if after == 'typed':
         return 'wake', '%s; typed into pane %s of tab %r, but the prompt still holds it' % (summary, pane, tab), True
     return 'wake', '%s; resume message typed into pane %s of tab %r' % (summary, pane, tab), True

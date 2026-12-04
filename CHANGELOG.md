@@ -8,23 +8,39 @@ Claude Code, the two conversations proved with real zellij and Claude Code
 - The conductor could not wake a session started with `-n NAME`, which both
   launched roles are: Claude Code draws the name in the input box's top rule,
   and the screen reader took that for no input box. A labelled top rule now
-  counts; the closing rule must still be plain.
+  counts when its label is the session's own name, as the launcher recorded
+  it; any other label (a build tool's banner, say) still is no input box, and
+  the closing rule must still be plain.
 - Claude Code drops a peer message identical to the sender's previous one, so
   an unchanged resend never arrived. The work Stop hook now asks for the ref
   line as `ref: <id> (resend N)`; the receiver dedupes by id as before. A later
   delivery notice that a message was dropped counts as a failed send.
 - The management session ended its turn on the ack with no text, Claude Code
   asked it for visible output, and it wrote the STATUS twice. Its role now ends
-  such a turn with `·`.
-- `squad relay add --text TEXT`: the management session runs in default
+  such a turn with `·`, and `squad relay ack` on an item to the management
+  session says so in its one line: the message is written, end the turn with
+  `·` alone, and write only `·` if asked for output.
+- `squad relay add --text='TEXT'`: the management session runs in default
   permission mode, where writing a file for `--file` is a permission prompt.
+  The role text asks for single quotes (double quotes would expand `$` and
+  backticks). An empty text is refused; a text that starts with `-` goes as
+  `--text=...` or after `--`.
 - The daily STATUS ask names the first line, `FOR DECIDER: STATUS`; without it
   the work session put a bare "STATUS" text in the relay.
 - A zellij session `squad start` creates no longer keeps zellij's empty shell
   tab beside the two conversations; the launcher waits for it to appear first.
+  It closes that tab only when it can prove it: the session listing worked and
+  lacked the session before this run created it, the session has that one tab
+  beside the tabs this run opened, the tab holds one pane running the default
+  shell with no command and not exited, and no role's record or tab name claims
+  it, all read again just before the close. Otherwise nothing is closed.
 - `squad stop` waits up to ten seconds for the closed conversations to exit, so
-  a `squad status` straight after it no longer says they are live.
+  a `squad status` straight after it no longer says they are live. A
+  `SQUAD_PM_STOP_WAIT` that is not a number from 0 up means the default.
 - The conductor's log keeps one line when the launcher starts the sessions.
+- The end-to-end script runs one check alone with `--only 3` (or `--only 2,6`),
+  exits non-zero when a requested check is never reached, asserts the stop fix
+  in check 6, and turns plugins off only when `E2E_DISABLE_PLUGINS` names them.
 
 Claude Code, the Project Manager launcher (first part of two conversations):
 

@@ -3,7 +3,8 @@
 # Claude Code. Opt-in: never part of tools/test.sh or CI, because it starts
 # model sessions and spends turns (Haiku by default; about 30 short turns).
 #
-#   bash tests/e2e/two-sessions.sh [--keep] [--only CHECKS] [--fresh-home-only]
+#   bash tests/e2e/two-sessions.sh [--keep] [--only CHECKS] [--fresh-home-only] [--skip-fresh-home]
+#   (CHECKS: comma-separated numbers, such as 3 or 2,6; E2E_DISABLE_PLUGINS=id,id turns plugins off)
 #
 # It works only in a throwaway zellij session and a scratch project of its own,
 # under SQUAD_E2E_DIR (default ~/.cache/squad-e2e), with its own conductor

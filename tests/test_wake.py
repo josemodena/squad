@@ -528,6 +528,28 @@ class Backstop(Fixture):
         (self.scratch / 'conductor-sessions/s1.json').write_text(json.dumps(record))
         self.assertIn('no activity record for the pane', self.tick())
 
+    NAMED_SCREEN = '\n'.join(['some earlier output', '─' * 40 + ' proj-1a2b-work ─', '❯ ', '─' * 60, '  status'])
+
+    def test_a_labelled_box_is_typed_into_only_for_the_role_session_of_that_name(self):
+        self.idle_session(minutes_ago=30)
+        self.screen(self.NAMED_SCREEN)
+        self.assertIn('no empty input prompt', self.tick())
+        self.assertEqual(self.typed(), [])
+        # The launcher's work record names the session; the activity record is that role's.
+        record = self.record()
+        record['role'] = 'work'
+        (self.scratch / 'conductor-sessions/s1.json').write_text(json.dumps(record))
+        (self.scratch / 'runtime/pm').mkdir(parents=True)
+        (self.scratch / 'runtime/pm/work.json').write_text(json.dumps(
+            {'role': 'work', 'session_id': 's1', 'name': 'proj-1a2b-work'}))
+        self.assertEqual(wake.screen_name({'scratch_root': str(self.scratch)}, record), 'proj-1a2b-work')
+        self.assertEqual(wake.screen_name({'scratch_root': str(self.scratch)}, dict(record, session_id='s2')), None)
+        self.assertEqual(wake.screen_name({'scratch_root': str(self.scratch)}, dict(record, role=None)), None)
+        # The fake draws a paste only under a plain rule, so the drawn paste is given here.
+        self.screen(self.NAMED_SCREEN, after=self.NAMED_SCREEN.replace('❯ ', '❯ ' + wake.wake_message({})[0]))
+        self.assertIn('typed into pane 3', self.tick())
+        self.assertEqual(len([c for c in self.typed() if 'send-keys' in c]), 1)
+
     def test_the_pane_must_show_an_empty_prompt(self):
         self.idle_session(minutes_ago=30)
         for screen, expected in ((TYPED_SCREEN, 'already holds typed text'), (BUSY_SCREEN, 'esc to interrupt'),
@@ -877,12 +899,22 @@ class LayoutTest(Fixture):
         # made only of rule characters never matched and no wake was typed.
         named = '─' * 24 + ' proj-1a2b-work ─'
         screen = '\n'.join(['✻ Worked for 5s', '', named, '❯ ', '─' * 48, '  ⎇ main', '  ⏵⏵ bypass permissions on'])
-        self.assertEqual(wake.read_screen(screen)[:2], ('idle', 'an empty input prompt'))
+        own = 'proj-1a2b-work'
+        self.assertEqual(wake.read_screen(screen, own)[:2], ('idle', 'an empty input prompt'))
         typed = screen.replace('❯ \n', '❯ the pasted text\n')
-        self.assertEqual(wake.read_screen(typed)[0], 'typed')
-        self.assertEqual(wake.read_screen(typed)[2].strip(), 'the pasted text')
+        self.assertEqual(wake.read_screen(typed, own)[0], 'typed')
+        self.assertEqual(wake.read_screen(typed, own)[2].strip(), 'the pasted text')
+        # The label counts only when it is the record's own session name.
+        self.assertEqual(wake.read_screen(screen)[0], 'dialog')
+        self.assertEqual(wake.read_screen(screen, 'proj-1a2b-management')[0], 'dialog')
         # A labelled rule is never a closing rule, and text is not a rule.
-        self.assertEqual(wake.read_screen('\n'.join(['out', named, '❯ ', named, '  status']))[0], 'dialog')
+        self.assertEqual(wake.read_screen('\n'.join(['out', named, '❯ ', named, '  status']), own)[0], 'dialog')
+
+    def test_a_labelled_banner_above_a_shell_prompt_is_refused(self):
+        # A pane that is not Claude Code: a build tool's banner, a shell prompt, a plain rule.
+        screen = '\n'.join(['make all', '─' * 20 + ' build ' + '─' * 20, '❯ ', '─' * 48, '  done'])
+        for name in (None, 'proj-1a2b-work'):
+            self.assertEqual(wake.read_screen(screen, name)[0], 'dialog', name)
         self.assertEqual(wake.read_screen('\n'.join(['out', 'a sentence ending in a dash ─', '❯ ', RULE]))[0], 'dialog')
 
     def test_a_dialog_marker_high_up_but_within_the_scan(self):
@@ -933,7 +965,7 @@ class LayoutTest(Fixture):
         (self.base / 'paste-not-shown').write_text('')
         out = self.tick()
         self.assertTrue(out.startswith('wake\t'), out)
-        self.assertEqual(len(self.entered()), 1)
+        self.assertEqual(len([c for c in self.typed() if 'send-keys' in c]), 1)
 
 
 def boxed(above, below=('  ? for shortcuts',), text='Wake: the conductor typed this.'):
@@ -1111,7 +1143,7 @@ class EnterOnlyAfterASecondLook(Fixture):
     def test_the_normal_path_still_presses_enter_once(self):
         self.idle_session(minutes_ago=30)
         self.assertTrue(self.tick().startswith('wake\t'))
-        self.assertEqual(len(self.entered()), 1)
+        self.assertEqual(len([c for c in self.typed() if 'send-keys' in c]), 1)
 
 
 class OffAndHoldCancelTimers(Fixture):

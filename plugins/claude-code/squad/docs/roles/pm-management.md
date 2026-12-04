@@ -47,9 +47,9 @@ Plain text. The first line is the mark only; the last line is `ref: <id>`.
 To `{{peer}}`: `FROM DECIDER: INSTRUCTION`, `DECISION` or `PRIORITY` with {{decider}}'s words and the context needed; `QUESTION q<n>` with what {{decider}} asked.
 
 The relay holds every message before it is sent (`{{relay}}`):
-1. `squad relay add --to work --kind K --text "TEXT"` prints an id. Give the text inline: writing a file first would stop on a permission prompt.
+1. `squad relay add --to work --kind K --text='TEXT'` prints an id. Give the text inline: writing a file first would stop on a permission prompt. Use single quotes, never double: write an apostrophe as `'\''`. Text may not be empty.
 2. Send the text with `ref: <id>` as the last line, then `squad relay sent ID --result delivered|failed`. `Not sent`, `Not delivered`, `No agent named`, a stale-socket error and a later delivery notice that the message was dropped are failures: record the notice with `squad relay sent ID --result failed`. A resend's last line is `ref: <id> (resend N)`: Claude Code drops a message identical to the previous one.
-3. On an incoming item, first run `squad relay seen ID`. `new`: write your labelled message, then `squad relay ack ID`, then end the turn with `·` alone, so the message is never written twice. `seen`: it is a repeat; write nothing but `·`, after `squad relay ack ID`.
+3. On an incoming item, first run `squad relay seen ID`. `new`: write your labelled message, then `squad relay ack ID`. `squad relay ack ID` answers that your message is written: end the turn with `·` alone, and if asked for output, write `·` only, so the message is never written twice. `seen`: it is a repeat; write nothing but `·`, after `squad relay ack ID`.
 
 ## Answering
 

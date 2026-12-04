@@ -74,6 +74,10 @@ run under a fresh HOME with no credentials copied (it stops at the sign-in
 screen). It answers the folder-trust dialog of its own scratch project and
 deletes its sessions, transcripts and folder at the end (`--keep` leaves them).
 How a check follows the role text depends on the model; read `results.json`.
+`--only 3` (or `--only 2,6`) runs those checks alone, after the start they
+need; a requested check that is never reached fails the run.
+`E2E_DISABLE_PLUGINS` (comma-separated plugin ids) turns plugins off in the
+scratch project, for a machine whose own plugins would get in the way.
 
 For live scenarios, record the release, OS, harness version, configured models,
 steps, observed native events and outcome in a redacted test report. A scenario

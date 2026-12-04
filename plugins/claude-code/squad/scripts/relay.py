@@ -6,7 +6,7 @@ before it is sent, so a lost delivery is found and sent again. The file is
 `<runtime>/pm/relay.jsonl`: one JSON object per line, later lines for an id
 overriding earlier ones, written under `<runtime>/pm/relay.lock`.
 
-    relay.py add --to management|work --kind KIND --file F | --text TEXT   (prints the id)
+    relay.py add --to management|work --kind KIND --file F | --text=TEXT | -- TEXT   (prints the id)
     relay.py sent ID --result delivered|failed
     relay.py seen ID     (before acting: prints new, exit 0, or seen, exit 3)
     relay.py ack ID                                          (after acting on it)
@@ -24,6 +24,7 @@ import time
 
 from squad_runtime import root, settings
 
+MARK = '\u00b7'   # the management session's whole reply when nothing more is due
 KINDS = {'management': ('decision', 'warning', 'done', 'status', 'answer'),
          'work': ('instruction', 'decision', 'priority', 'question')}
 
@@ -156,7 +157,9 @@ def main(args=None):
     a.add_argument('--kind', required=True)
     source = a.add_mutually_exclusive_group(required=True)
     source.add_argument('--file')
-    source.add_argument('--text', help='the message itself, so no file has to be written first')
+    source.add_argument('--text', help='the message itself, so no file has to be written first; '
+                        'write --text=TEXT, or put the text after --, when it starts with -')
+    source.add_argument('body', nargs='?', metavar='TEXT', help='the message, after --')
     s = sub.add_parser('sent')
     s.add_argument('id')
     s.add_argument('--result', required=True, choices=('delivered', 'failed'))
@@ -169,7 +172,9 @@ def main(args=None):
     opts = parser.parse_args(args)
     directory = directory_of(settings(os.environ.get('SQUAD_SETTINGS') or None))
     if opts.command == 'add':
-        text = opts.text if opts.text is not None else Path(opts.file).read_text()
+        text = (opts.file and Path(opts.file).read_text()) or opts.text or opts.body or ''
+        if not text.strip():
+            raise ValueError('the message is empty: give its text')
         print(add(directory, opts.to, opts.kind, text.rstrip('\n')))
     elif opts.command == 'sent':
         sent(directory, opts.id, opts.result)
@@ -179,10 +184,14 @@ def main(args=None):
         print(answer)
         return 0 if answer == 'new' else 3
     elif opts.command == 'ack':
-        if ack(directory, opts.id) == 'acked':
-            print('acked ' + opts.id)
-        else:
+        if ack(directory, opts.id) != 'acked':
             print('duplicate: %s was acked before; write nothing' % opts.id)
+        elif items(directory).get(opts.id, {}).get('to') == 'management':
+            # The harness may ask for output after this: the message must not be written twice.
+            print('acked %s: your message for it is written; end the turn with %s alone, '
+                  'and if asked for output, write %s only.' % (opts.id, MARK, MARK))
+        else:
+            print('acked ' + opts.id)
     else:
         chosen = [dict(item) for item in items(directory).values()
                   if (not opts.to or item.get('to') == opts.to) and not (opts.unacked and item.get('acked_at'))]
