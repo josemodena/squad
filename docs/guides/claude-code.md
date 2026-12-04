@@ -127,7 +127,10 @@ little after it and takes over whatever that continuation did not restart.
 decides between a skip and a wake. It wakes only when all of these hold: no
 one-shot is pending and no known reset is still ahead; no hold is in force;
 the session's record shows no turn running and no dialog waiting; no
-background task is still due to report back; the session has been idle for
+background task is still due to report back (for at most
+`conductor_background_grace_minutes`, 120 by default, without any activity:
+an agent that stopped without reporting back does not hold the wake for ever,
+and the log line says so); the session has been idle for
 the first step of `conductor_wake_after_minutes` (15 minutes by default); at
 least one board item is In progress; the cap for this idle period is not
 reached; and the pane shows an empty input prompt. Later wakes in the same idle
@@ -284,6 +287,41 @@ an empty file made by hand (`touch`) still works as a hold until it is removed.
 A hold file that cannot be read, or whose end time is not a number, counts as
 in force until it is released, and the log says so.
 
+**When it cannot type.** The layout test refuses whatever it does not
+recognise, so a change in what the harness draws under the input box would stop
+every wake. It recognises the status lines and, below them, the agent panel the
+harness draws while agents run (a blank line, `● main`, one `◯` line per agent,
+at most twelve). When a wake is due and the pane refuses it at more than two
+checks in a row, the conductor alerts the owner once, with the reason, by
+running `conductor_alert_command` with the alert text as its last argument (no
+shell). It does not alert again until a check refuses nothing. Without the
+setting the log line says that nobody was told. The command runs inside the
+check, so it may take 30 seconds at most; after that it is stopped, with any
+process it started, and the log line says that nobody was told. A failed alert
+is not retried in that run of refusals.
+
+A dependable alert does not depend on the terminal. This one comments on an
+issue on the project's tracker and mentions you there, so GitHub's email and
+mobile notifications reach you wherever you are, and the record stays on the
+board. Replace `ISSUE`, `OWNER/REPO` and `OWNER` with your own:
+
+```yaml
+conductor_alert_command: bash -c 'gh issue comment ISSUE --repo OWNER/REPO --body "@OWNER $1"' squad-alert
+```
+
+The alert text arrives as `$1`. GitHub does not notify you of a mention you
+wrote yourself, so `gh` must be signed in as another account (a bot or agent
+account with access to the repository), not as the owner it mentions.
+
+`scripts/push-alert.sh` in the plugin tries a Claude Code push notification
+instead, from a short background session with Remote Control on, and prints
+the notification tool's own result. **Its delivery is unproven:** no push from
+it has been delivered yet. It depends on Claude Code accepting a push from a
+background session, and Claude Code declines whenever it judges you active at
+the computer; it declined in every trial so far. A declined push means nobody
+is told, and only the conductor's log says so. Use it only alongside an alert
+that does not depend on the terminal.
+
 **The log.** Every tick and every scheduled wake writes exactly one line to
 `<scratch_root>/conductor.log`: `started`, `skip` with the reason, `timer`
 with `scheduled wake at <time>, source <which>`, `wake` with `wake n of N` or
@@ -298,6 +336,8 @@ with `scheduled wake at <time>, source <which>`, `wake` with `wake n of N` or
 | `conductor_wake_after_reset_minutes` | `2` | How long after a usage-limit reset the one-shot fires |
 | `conductor_wake_limit_repeats` | `3` | Scheduled wakes in a row that may meet the limit again before the tick takes over |
 | `conductor_wake_message` | the text above | One line that replaces the text after the fixed first sentence |
+| `conductor_background_grace_minutes` | `120` | How long background tasks or wake-ups still due keep an idle session from being woken, with no activity at all |
+| `conductor_alert_command` | none | Command run once, with the alert text as its last argument, when a due wake is refused at more than two checks in a row, for at most 30 seconds; for example the tracker comment above. `bash <plugin>/scripts/push-alert.sh` also fits, but its delivery is unproven |
 | `conductor_session`, `conductor_tab` | `claude`, the Chief of Staff's name as a slug | The zellij session and tab the conductor watches |
 
 **What it needs.** Zellij 0.44 or later (pane ids on `paste`, `send-keys`,

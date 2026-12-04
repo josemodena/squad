@@ -19,7 +19,7 @@ input=""
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 # shellcheck source=../../scripts/lib/board.sh
 . "$PLUGIN_ROOT/scripts/lib/board.sh" 2>/dev/null || exit 0
-board_init || exit 0
+board_init "$input" || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
 
 parsed="$(printf '%s' "$input" | jq -j '
@@ -29,6 +29,10 @@ header="${parsed%%$'\n'*}"
 prompt="${parsed#*$'\n'}"
 prompt="${prompt%.}"
 IFS=$'\x1f' read -r pid sid <<<"$header"
+
+# The registration's time is when the board hooks last acted for the session
+# (squad board-chat status reads it).
+board_safe_id "$sid" && [ -f "$BOARD_STATE/sessions/$sid" ] && touch "$BOARD_STATE/sessions/$sid" 2>/dev/null
 
 origin="$(board_origin "$prompt")"
 # A new prompt for this id: the Stop hook may block once more.

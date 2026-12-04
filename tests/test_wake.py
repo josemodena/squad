@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1249,6 +1250,228 @@ class Screen(unittest.TestCase):
         self.assertEqual(wake.classify_screen(LIMIT_SCREEN)[0], 'limit')
         self.assertEqual(wake.classify_screen('')[0], 'unknown')
         self.assertEqual(wake.classify_screen('user@host:~$ ')[0], 'dialog')
+
+
+
+# The pane as the harness drew it while one agent ran and the main session
+# waited at an empty prompt: three status lines, the mode line, then the
+# agent panel (a blank line, the main line, one line per agent). Seven lines
+# follow the input box; before the panel was recognised this refused.
+PANEL_LINES = [
+    '  ⎇\xa0main\xa0|\xa0sample',
+    '  Model:\xa0sample\xa0|\xa0Ctx\xa0Used:\xa010.0%',
+    '  Weekly:\xa050.0%',
+    '  ⏵⏵ bypass permissions on · 1 background task · ↓ to manage',
+    '',
+    '  \x1b[1m● main\x1b[22m',
+    '  \x1b[38;5;246m◯ sample-agent   Submitting the pull request        9h 4m 29s · ↓ 227.0k tokens\x1b[m',
+]
+PANEL_SCREEN = '\n'.join(['✻ Waiting for 1 background agent to finish', RULE, '❯\xa0', RULE] + PANEL_LINES)
+OVERFULL_SCREEN = '\n'.join(['output', RULE, '❯ ', RULE] + ['  status %d' % i for i in range(5)])
+
+
+class TheAgentPanel(Fixture):
+    def test_the_screen_with_the_agent_panel_is_idle(self):
+        self.assertEqual(len(PANEL_SCREEN.split('\n')) - 4, 7)
+        self.assertEqual(wake.read_screen(PANEL_SCREEN)[:2], ('idle', 'an empty input prompt'))
+
+    def test_the_screen_with_the_agent_panel_types_the_wake(self):
+        self.idle_session(minutes_ago=30)
+        self.screen(PANEL_SCREEN)
+        out = self.tick()
+        self.assertTrue(out.startswith('wake\twake 1 of 4'), out)
+        self.assertEqual(len([c for c in self.typed() if 'send-keys' in c]), 1)
+
+    def test_several_agents_and_none_selected(self):
+        many = PANEL_LINES + ['  ◯ agent-%d   Working   1m · ↓ 1k tokens' % i for i in range(5)]
+        screen = '\n'.join(['output', RULE, '❯ ', RULE] + many)
+        self.assertEqual(wake.read_screen(screen)[0], 'idle')
+
+    def test_what_is_not_the_panel_still_refuses(self):
+        base = ['output', RULE, '❯ ', RULE] + PANEL_LINES[:4]
+        cases = {
+            'agents with no main line': base + ['', '  ◯ sample-agent   Working'],
+            'a hint after the panel': base + PANEL_LINES[4:] + ['  Enter to select · Esc to cancel'],
+            'a hint inside the panel': base + PANEL_LINES[4:] + ['  ◯ sample-agent   Esc to cancel'],
+            'a numbered line inside the panel': base + ['', '  ● main', '  1. Yes'],
+            'too many agents': base + ['', '  ● main'] + ['  ◯ agent-%d' % i for i in range(13)],
+            'a fifth status line above the panel': base + ['  one more'] + PANEL_LINES[4:],
+        }
+        for name, lines in cases.items():
+            self.assertEqual(wake.read_screen('\n'.join(lines))[0], 'dialog', name)
+
+
+ALERT_COMMAND = r"""#!/usr/bin/env python3
+import json, os, subprocess, sys, time
+with open(os.path.join(os.environ['FAKE_DIR'], 'alerts.log'), 'a') as log:
+    log.write(json.dumps(sys.argv[1:]) + '\n')
+if os.environ.get('FAKE_ALERT_SLEEP'):
+    # A child that keeps the output open, as a background session would.
+    subprocess.Popen(['sleep', os.environ['FAKE_ALERT_SLEEP']])
+    time.sleep(float(os.environ['FAKE_ALERT_SLEEP']))
+print(os.environ.get('FAKE_ALERT_SAYS', 'sent'))
+sys.exit(int(os.environ.get('FAKE_ALERT_EXIT', '0')))
+"""
+
+# The tracker example in docs/guides/claude-code.md, word for word.
+ISSUE_ALERT_EXAMPLE = """bash -c 'gh issue comment ISSUE --repo OWNER/REPO --body "@OWNER $1"' squad-alert"""
+FAKE_GH = r"""#!/usr/bin/env python3
+import json, os, sys
+with open(os.path.join(os.environ['FAKE_DIR'], 'gh.log'), 'a') as log:
+    log.write(json.dumps(sys.argv[1:]) + '\n')
+print('https://github.com/example/project/issues/7#issuecomment-1')
+"""
+
+
+class TheOwnerIsAlertedOnce(Fixture):
+    def setUp(self):
+        super().setUp()
+        command = self.base / 'alert'
+        command.write_text(ALERT_COMMAND)
+        command.chmod(0o700)
+        self.write_settings('conductor_alert_command: %s --flag\n' % command)
+
+    def alerts(self):
+        log = self.base / 'alerts.log'
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def refuse(self, times, start, **env):
+        outs = []
+        for step in range(times):
+            outs.append(self.run_wake('tick', '--session', 'sample', '--tab', 'lead',
+                                      at=start + step * 600, **env))
+        return outs
+
+    def test_one_alert_after_more_than_two_refusals_and_none_every_ten_minutes(self):
+        self.idle_session(minutes_ago=30)
+        self.screen(OVERFULL_SCREEN)
+        outs = self.refuse(36, self.now)
+        self.assertEqual(self.typed(), [])
+        alerts = self.alerts()
+        self.assertEqual(len(alerts), 1, alerts)
+        self.assertEqual(alerts[0][0], '--flag')
+        self.assertIn("tab lead", alerts[0][1])
+        self.assertIn('5 lines follow it', alerts[0][1])
+        self.assertIn('at 3 checks in a row', alerts[0][1])
+        self.assertNotIn('alerted', outs[1])
+        self.assertIn('owner alerted once (sent)', outs[2])
+        self.assertIn('the owner was alerted at', outs[3])
+
+    def test_a_check_that_refuses_nothing_ends_the_run(self):
+        self.idle_session(minutes_ago=30)
+        self.screen(OVERFULL_SCREEN)
+        self.refuse(3, self.now)
+        self.assertEqual(len(self.alerts()), 1)
+        self.screen(IDLE_SCREEN)
+        out = self.tick(at=self.now + 1900)
+        self.assertTrue(out.startswith('wake\t'), out)
+        self.assertFalse((self.scratch / 'conductor.refusals').exists())
+        self.screen(OVERFULL_SCREEN)
+        self.refuse(3, self.now + 1900 + 1800 + 60)
+        self.assertEqual(len(self.alerts()), 2)
+
+    def test_two_refusals_alert_nobody(self):
+        self.idle_session(minutes_ago=30)
+        self.screen(OVERFULL_SCREEN)
+        outs = self.refuse(2, self.now)
+        self.assertEqual(self.alerts(), [])
+        self.assertIn('refused 2 time(s) in a row', outs[1])
+
+    def test_a_failing_alert_command_is_said_and_not_retried(self):
+        self.idle_session(minutes_ago=30)
+        self.screen(OVERFULL_SCREEN)
+        outs = self.refuse(5, self.now, FAKE_ALERT_EXIT='1', FAKE_ALERT_SAYS='Not sent: the owner is active')
+        self.assertIn('owner NOT alerted, the alert command failed (exit 1: Not sent: the owner is active)', outs[2])
+        self.assertEqual(len(self.alerts()), 1)
+
+    def test_without_an_alert_command_the_log_says_nobody_was_told(self):
+        self.write_settings()
+        self.idle_session(minutes_ago=30)
+        self.screen(OVERFULL_SCREEN)
+        outs = self.refuse(3, self.now)
+        self.assertIn('owner NOT alerted, because conductor_alert_command is not set', outs[2])
+        log = '\n'.join(self.log_lines())
+        self.assertNotIn('owner NOT alerted', log)  # the conductor writes the tick's line, not wake.py
+
+    def test_a_slow_alert_command_holds_the_check_at_most_its_limit(self):
+        self.idle_session(minutes_ago=30)
+        self.screen(OVERFULL_SCREEN)
+        self.refuse(2, self.now)
+        began = time.monotonic()
+        out = self.run_wake('tick', '--session', 'sample', '--tab', 'lead', at=self.now + 1200,
+                            FAKE_ALERT_SLEEP='20', SQUAD_CONDUCTOR_ALERT_TIMEOUT='1')
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertIn('owner NOT alerted, the alert command did not finish within 1 seconds', out)
+        self.assertEqual(len(self.alerts()), 1)
+
+    def test_the_alert_limit_is_thirty_seconds_at_most(self):
+        self.assertLessEqual(wake.ALERT_TIMEOUT, 30)
+        old = os.environ.get('SQUAD_CONDUCTOR_ALERT_TIMEOUT')
+        os.environ['SQUAD_CONDUCTOR_ALERT_TIMEOUT'] = '300'
+        try:
+            self.assertEqual(wake.alert_timeout(), 30)
+        finally:
+            if old is None:
+                del os.environ['SQUAD_CONDUCTOR_ALERT_TIMEOUT']
+            else:
+                os.environ['SQUAD_CONDUCTOR_ALERT_TIMEOUT'] = old
+
+    def test_the_documented_tracker_alert_comments_and_mentions_the_owner(self):
+        guide = (Path(__file__).resolve().parents[1] / 'docs/guides/claude-code.md').read_text()
+        self.assertIn(ISSUE_ALERT_EXAMPLE, guide)
+        bin_dir = self.base / 'bin'
+        bin_dir.mkdir()
+        (bin_dir / 'gh').write_text(FAKE_GH)
+        (bin_dir / 'gh').chmod(0o700)
+        command = ISSUE_ALERT_EXAMPLE.replace('OWNER/REPO', 'example/project').replace(
+            '@OWNER', '@sample-owner').replace('ISSUE', '7')
+        self.write_settings('conductor_alert_command: %s\n' % command)
+        self.idle_session(minutes_ago=30)
+        self.screen(OVERFULL_SCREEN)
+        outs = self.refuse(3, self.now, PATH='%s:%s' % (bin_dir, os.environ['PATH']))
+        self.assertIn('owner alerted once', outs[2])
+        calls = [json.loads(line) for line in (self.base / 'gh.log').read_text().splitlines()]
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(calls[0][:6], ['issue', 'comment', '7', '--repo', 'example/project', '--body'])
+        self.assertTrue(calls[0][6].startswith('@sample-owner Squad conductor: the session in tab lead'), calls)
+
+    def test_a_dry_run_counts_nothing(self):
+        self.idle_session(minutes_ago=30)
+        self.screen(OVERFULL_SCREEN)
+        for step in range(4):
+            self.run_wake('tick', '--session', 'sample', '--tab', 'lead', '--dry-run', at=self.now + step * 600)
+        self.assertEqual(self.alerts(), [])
+        self.assertFalse((self.scratch / 'conductor.refusals').exists())
+
+
+class BackgroundTasksHaveALimit(Fixture):
+    def pending(self, minutes_ago):
+        self.idle_session(minutes_ago=minutes_ago)
+        self.hook('Stop', at=self.now - minutes_ago * 60, background_tasks=[{'id': 'b1', 'type': 'agent'}],
+                  session_crons=[])
+
+    def test_the_default_limit_is_two_hours_and_is_stated(self):
+        self.pending(minutes_ago=109)
+        out = self.tick()
+        self.assertIn('still due to report back; they count for up to 2h00m without any activity', out)
+        self.assertEqual(self.typed(), [])
+
+    def test_past_the_limit_the_session_is_woken_and_the_log_says_why(self):
+        self.pending(minutes_ago=121)
+        out = self.tick()
+        self.assertTrue(out.startswith('wake\twake 1 of 4: idle 2h01m; 1 background task(s)'), out)
+        self.assertIn('nothing has happened for longer than the 2h00m limit', out)
+
+    def test_the_limit_is_a_setting(self):
+        self.write_settings('conductor_background_grace_minutes: 30\n')
+        self.pending(minutes_ago=20)
+        self.assertIn('for up to 30m without any activity', self.tick())
+
+    def test_past_a_set_limit_the_session_is_woken(self):
+        self.write_settings('conductor_background_grace_minutes: 30\n')
+        self.pending(minutes_ago=31)
+        self.assertIn('longer than the 30m limit', self.tick())
+        self.assertEqual(len([c for c in self.typed() if 'send-keys' in c]), 1)
 
 
 if __name__ == '__main__':

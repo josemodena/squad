@@ -42,9 +42,12 @@ Environment, for tests:
   SQUAD_CONDUCTOR_VERIFY_PAUSE   seconds before checking the text went in (2)
   SQUAD_CONDUCTOR_STALE_TURN     seconds of silence after which a running turn
                                  is presumed interrupted (5400)
-  SQUAD_CONDUCTOR_PENDING_GRACE  seconds background tasks are waited for (7200)
+  SQUAD_CONDUCTOR_PENDING_GRACE  seconds background tasks are waited for, over
+                                 conductor_background_grace_minutes (120)
   SQUAD_USAGE_FILE               the status-line usage reading
   SQUAD_HARNESS_COMM             the harness's process name (claude)
+  SQUAD_CONDUCTOR_ALERT_TIMEOUT  seconds the alert command may take; it can
+                                 only lower the 30-second limit
 """
 import argparse
 import datetime as dt
@@ -1184,6 +1187,16 @@ def classify_screen(dump):
 # and shortcut hint, a status line of a few lines. Anything longer is not the
 # idle layout, so it stops the wake.
 MAX_STATUS_LINES = 4
+# Below the status lines the harness may draw its agent panel while agents
+# run: a blank line, the main session's line ("● main") and one line per
+# agent ("◯ name  what it is doing  time · tokens"), each opening with one of
+# these bullets. It is recognised only as a whole, at the very bottom, with
+# at most MAX_AGENT_LINES agents; its lines still face every check below the
+# box, so a dialog or a menu drawn there still stops the wake.
+AGENT_BULLETS = '●◯◉○'
+PANEL_MAIN = re.compile(r'\s*[' + AGENT_BULLETS + r']\s+main\s*$')
+PANEL_AGENT = re.compile(r'\s*[' + AGENT_BULLETS + r']\s+\S')
+MAX_AGENT_LINES = 12
 # How far up from the bottom of the screen a dialog marker is looked for.
 DIALOG_SCAN_LINES = 40
 # A numbered line: inside the input box or below it, any such line is a
@@ -1224,8 +1237,9 @@ def read_screen(dump):
 
     The input box counts only in the idle layout, and anything else fails
     closed as "dialog": exactly one box is visible; it is the last thing on
-    the screen, with at most MAX_STATUS_LINES lines after its closing rule,
-    none of them a rule, a prompt line or a numbered line; no line inside it
+    the screen, with at most MAX_STATUS_LINES lines after its closing rule
+    and, below them, at most the harness's agent panel (agent_panel), none
+    of them a rule, a prompt line or a numbered line; no line inside it
     shows numbered choices; and none of the last DIALOG_SCAN_LINES lines
     above it shows the selector arrow before a number, a menu hint, a yes or
     no prompt or a permission choice (the same words refuse below it). The
@@ -1253,9 +1267,12 @@ def read_screen(dump):
     # nothing but "typed" or "idle" ever lets a key be sent.
     shown = typed_in(lines, box)
     after = plain[box[1] + 1:]
-    if len(after) > MAX_STATUS_LINES:
+    # The agent panel, when the harness draws one, does not count as status lines.
+    panel = agent_panel(after)
+    if len(after) - panel > MAX_STATUS_LINES:
         return 'dialog', ('the input box is not the last thing on the screen: %d lines follow it, more than the '
-                          '%d status lines allowed' % (len(after), MAX_STATUS_LINES)), shown
+                          '%d status lines allowed%s' % (len(after), MAX_STATUS_LINES,
+                                                         ' and an agent panel of %d' % panel if panel else '')), shown
     if any(is_rule(line) or line.lstrip().startswith('❯') for line in after):
         return 'dialog', 'a rule or a prompt line follows the input box: the layout is not the idle one', shown
     if any(NUMBERED_CHOICE.match(plain[j]) for j in range(box[0], box[1])):
@@ -1271,6 +1288,22 @@ def read_screen(dump):
     if shown.strip():
         return 'typed', 'the input prompt already holds typed text', shown
     return 'idle', 'an empty input prompt', ''
+
+
+def agent_panel(after):
+    """How many of the last lines after the input box are the harness's agent
+    panel (0 when there is none): the main session's line, its agents' lines
+    below it, and the one blank line above it."""
+    end = len(after)
+    start = end
+    while start > 0 and PANEL_AGENT.match(after[start - 1]) and not PANEL_MAIN.match(after[start - 1]):
+        start -= 1
+    if start == 0 or not PANEL_MAIN.match(after[start - 1]) or end - start > MAX_AGENT_LINES:
+        return 0
+    start -= 1
+    if start > 0 and not after[start - 1].strip():
+        start -= 1
+    return end - start
 
 
 def input_boxes(plain):
@@ -1584,10 +1617,31 @@ def current_wakes(config, record):
     return wakes
 
 
-def decide(record, wakes, at, steps):
+DEFAULT_BACKGROUND_GRACE_MINUTES = 120
+
+
+def background_grace(config):
+    """Seconds that background tasks or wake-ups still due keep an idle
+    session counted as alive with no activity at all: the setting
+    conductor_background_grace_minutes (120 by default), or, for tests,
+    SQUAD_CONDUCTOR_PENDING_GRACE in seconds. Past it the session is woken
+    as any idle one is: an agent that stopped without reporting back must
+    not hold the wake for ever."""
+    raw = config.get('conductor_pending_grace')
+    if raw not in (None, ''):
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    minutes = setting_int(config, 'conductor_background_grace_minutes', DEFAULT_BACKGROUND_GRACE_MINUTES)
+    return float(max(1, minutes) * 60)
+
+
+def decide(record, wakes, at, steps, grace=DEFAULT_BACKGROUND_GRACE_MINUTES * 60):
     """The backstop's decision over the record and its wake count. Pure.
 
     Returns (outcome, reason, wake_number); outcome is skip, fire or wake.
+    `grace` is background_grace(config).
     """
     scheduled = record.get('scheduled') or {}
     if scheduled.get('at') and not isinstance(scheduled['at'], (int, float)) or \
@@ -1613,9 +1667,14 @@ def decide(record, wakes, at, steps):
                       record.get('started_at') or 0)
     quiet = at - quiet_since
     pending = (record.get('pending_background') or 0) + (record.get('pending_crons') or 0)
-    if pending and quiet < env_seconds('SQUAD_CONDUCTOR_PENDING_GRACE', 7200):
+    if pending and quiet < grace:
         return 'skip', ('session alive: idle %s with %d background task(s) or scheduled wake-up(s) '
-                        'still due to report back' % (duration(quiet), pending)), 0
+                        'still due to report back; they count for up to %s without any activity '
+                        '(conductor_background_grace_minutes)' % (duration(quiet), pending, duration(grace))), 0
+    overdue = ''
+    if pending:
+        overdue = ('; %d background task(s) or wake-up(s) still due, but nothing has happened for longer '
+                   'than the %s limit' % (pending, duration(grace)))
     cap = len(steps)
     count = wakes.get('count', 0)
     if count >= cap:
@@ -1626,24 +1685,36 @@ def decide(record, wakes, at, steps):
     if waited < due:
         return 'skip', 'session alive: idle %s; wake %d of %d is due after %s' % (
             duration(quiet), count + 1, cap, duration(due)), 0
-    return 'wake', 'idle %s' % duration(quiet), count + 1
+    return 'wake', 'idle %s%s' % (duration(quiet), overdue), count + 1
 
 
 def tick(args):
+    """One backstop check, then the refusal count and, once, the alert."""
     config = load_settings()
     at = now()
+    outcome, reason, refused, record = tick_once(config, args, at)
+    if args.dry_run:
+        return outcome, reason
+    note = count_refusal(config, record, args.tab, reason, at) if refused else clear_refusals(config)
+    return outcome, reason + note if note else reason
+
+
+def tick_once(config, args, at):
+    """Returns (outcome, reason, refused, record). `refused` is True when a
+    wake was due and the pane refused it (the screen was not the idle
+    layout, or the paste could not be submitted)."""
     session, tab = args.session, args.tab
     checked = preflight(config, session, tab, at, args.alive_for)
     if len(checked) == 2:
-        return checked
+        return checked[0], checked[1], False, None
     record, text, steps = checked
     wakes = current_wakes(config, record)
-    outcome, reason, number = decide(record, wakes, at, steps)
+    outcome, reason, number = decide(record, wakes, at, steps, background_grace(config))
     if outcome == 'skip':
-        return outcome, reason
+        return outcome, reason, False, record
     if outcome == 'fire':
         fired, why = fire(config, record['session_id'], args.dry_run, at)
-        return fired, '%s (%s)' % (why, reason)
+        return fired, '%s (%s)' % (why, reason), False, record
     summary = 'wake %d of %d: %s' % (number, len(steps), reason)
     outcome, reason, typed = deliver(config, session, tab, record, text, args.dry_run, summary)
     if typed:
@@ -1651,7 +1722,103 @@ def tick(args):
         # screen that keeps changing cannot draw an endless series of pastes.
         write_json(wakes_path(config), {'session_id': record.get('session_id'), 'count': number, 'last_at': at,
                                         'first_at': wakes.get('first_at') or at})
-    return ('skip' if outcome == 'busy' else outcome), reason
+    refused = outcome == 'busy' or (outcome == 'failed' and typed is not True)
+    return ('skip' if outcome == 'busy' else outcome), reason, refused, record
+
+
+# --- the alert ------------------------------------------------------------------
+
+# More than this many refused wakes in a row, and the owner is told, once.
+ALERT_AFTER = 2
+# The alert command runs inside the check, so it may hold the check this long
+# at most; then its whole process group is stopped and the log says so.
+ALERT_TIMEOUT = 30
+
+
+def alert_timeout():
+    return max(0.1, min(float(ALERT_TIMEOUT), env_seconds('SQUAD_CONDUCTOR_ALERT_TIMEOUT', ALERT_TIMEOUT)))
+
+
+def refusals_path(config):
+    return scratch_root(config) / 'conductor.refusals'
+
+
+def clear_refusals(config):
+    """A check that refused nothing ends the run of refusals; the next run
+    may alert again."""
+    try:
+        refusals_path(config).unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+    return ''
+
+
+def count_refusal(config, record, tab, reason, at):
+    """Count one refused wake. On the first refusal past ALERT_AFTER in a
+    row, alert the owner once; never again until a check refuses nothing.
+    Returns a note for the log line, or ''."""
+    path = refusals_path(config)
+    with Locked(path):
+        run = read_json(path, {}) or {}
+        if run.get('session_id') != (record or {}).get('session_id'):
+            run = {'session_id': (record or {}).get('session_id'), 'count': 0, 'first_at': at}
+        run['count'] = run.get('count', 0) + 1
+        run['last_at'] = at
+        due = run['count'] > ALERT_AFTER and not run.get('alerted_at')
+        if due:
+            run['alerted_at'] = at
+        write_json(path, run)
+    if not due:
+        if run.get('alerted_at'):
+            return '; refused %d times in a row, the owner was alerted at %s' % (run['count'], stamp(run['alerted_at']))
+        return '; refused %d time(s) in a row' % run['count']
+    why = reason.split(', but not typing: ', 1)[-1]
+    text = ('Squad conductor: the session in tab %s has work In progress and has been idle, but the wake could not '
+            'be typed at %d checks in a row since %s. Reason: %s. Look at the session.'
+            % (tab, run['count'], stamp(run['first_at']), why))
+    return '; refused %d times in a row: %s' % (run['count'], send_alert(config, text))
+
+
+def send_alert(config, text):
+    """Run conductor_alert_command with the alert text as its last argument.
+    No shell: the setting is split into words. Returns what happened, for
+    the log line."""
+    command = str(config.get('conductor_alert_command') or '').strip()
+    if not command:
+        return 'owner NOT alerted, because conductor_alert_command is not set: %s' % text
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return 'owner NOT alerted, because conductor_alert_command cannot be read: %s' % text
+    limit = alert_timeout()
+    try:
+        # Its own process group, so that on expiry a child that keeps the
+        # output open (a background session, say) is stopped with it.
+        process = subprocess.Popen(argv + [text], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                   stdin=subprocess.DEVNULL, start_new_session=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        return 'owner NOT alerted, the alert command could not run (%s): %s' % (error, text)
+    try:
+        stdout, stderr = process.communicate(timeout=limit)
+    except subprocess.TimeoutExpired:
+        for sig in (15, 9):
+            try:
+                os.killpg(process.pid, sig)
+            except OSError:
+                pass
+        try:
+            process.communicate(timeout=1)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
+        return 'owner NOT alerted, the alert command did not finish within %g seconds and was stopped: %s' % (
+            limit, text)
+    said = ' '.join((stdout or stderr or '').split())[:300]
+    if process.returncode != 0:
+        return 'owner NOT alerted, the alert command failed (exit %d%s): %s' % (
+            process.returncode, ': ' + said if said else '', text)
+    return 'owner alerted once%s: %s' % (' (' + said + ')' if said else '', text)
 
 
 def with_note(config, reason):

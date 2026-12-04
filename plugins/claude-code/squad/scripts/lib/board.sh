@@ -82,10 +82,47 @@ def board_harness_partial:
   board_harness_text as $t | $t != "" and any(board_harness_list[]; startswith($t) and . != $t);
 '
 
-# board_init: set the paths; succeed only when this session runs board chat
-# and the mode is on. Anything else means: print nothing, write nothing.
+# Where a session that was not launched by squad start is recorded as a board
+# chat session: one file per harness session id, named after it, whose first
+# line is the board state directory. board-session.sh writes it at session
+# start for the session in the conductor's tab (docs/guides/board-chat.md);
+# nothing else does. It is per user, outside any project, because the hot
+# path cannot read the settings to find the scratch root.
+board_sessions_dir() {
+  printf '%s' "${SQUAD_BOARD_SESSIONS:-${XDG_STATE_HOME:-$HOME/.local/state}/squad/board-sessions}"
+}
+
+# board_input_sid INPUT: the session id of a hook's input, by a built-in
+# match (no jq on the hot path), or nothing.
+board_input_sid() {
+  [[ "${1:-}" =~ \"session_id\"[[:space:]]*:[[:space:]]*\"([A-Za-z0-9][A-Za-z0-9_.-]{0,127})\" ]] \
+    && printf '%s' "${BASH_REMATCH[1]}"
+}
+
+# board_session_state INPUT: the board state of this session: SQUAD_BOARD_STATE
+# when squad start set it, else the state recorded for the input's session
+# id. Fails when the session is not a board chat session.
+board_session_state() {
+  local sid file line=""
+  if [ -n "${SQUAD_BOARD_STATE:-}" ]; then
+    printf '%s' "$SQUAD_BOARD_STATE"
+    return 0
+  fi
+  # A legacy meeting is never a board chat session.
+  [ -z "${SQUAD_MEETING_ID:-}" ] || return 1
+  sid="$(board_input_sid "${1:-}")" && [ -n "$sid" ] || return 1
+  file="$(board_sessions_dir)/$sid"
+  [ -r "$file" ] || return 1
+  { IFS= read -r line; } 2>/dev/null <"$file"
+  [[ "$line" == /* ]] && [ -d "$line" ] || return 1
+  printf '%s' "$line"
+}
+
+# board_init [INPUT]: set the paths; succeed only when this session runs
+# board chat and the mode is on. Anything else means: print nothing, write
+# nothing. INPUT is the hook's input, for a session recorded by its id.
 board_init() {
-  BOARD_STATE="${SQUAD_BOARD_STATE:-}"
+  BOARD_STATE="$(board_session_state "${1:-}")" || BOARD_STATE=""
   [ -n "$BOARD_STATE" ] || return 1
   BOARD_MODE_FILE="$BOARD_STATE/mode"
   BOARD_CONFIG="$BOARD_STATE/config"

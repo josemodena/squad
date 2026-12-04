@@ -40,9 +40,19 @@ rule file to Claude Code as part of the system prompt
 relaunch goes through the same launcher, so it carries the rule as well.
 
 The launcher also gives that session alone a `SQUAD_BOARD_STATE` variable naming
-`<scratch_root>/board-chat/`. Every board hook checks it first and does nothing
-when it is absent. A session you open by hand with `claude`, a subagent, another
-project and a Codex session are all left alone.
+`<scratch_root>/board-chat/`.
+
+A PM you start by hand counts too: `claude` or `claude --resume` typed in the
+conductor's own tab (`conductor_tab` in the zellij session `conductor_session`),
+in a project with board chat on. Its session-start hook recognises it there (an
+interactive session, not a headless `claude -p`, not a legacy meeting), records
+its session id under `~/.local/state/squad/board-sessions/`, and the other board
+hooks then act for it. No system prompt carries the rule for such a session, so
+the session-start hook gives the whole rule instead, and again after every
+compaction.
+
+Every other session is left alone: one in another tab or another zellij session,
+a headless run, a subagent, another project and a Codex session.
 
 At session start, resume, `/clear` and after compaction, a hook writes the mode
 and the board settings into that directory. It then gives the PM one line on the
@@ -163,7 +173,12 @@ squad board-chat status
 in the board state. A PM session started with board chat on follows the mode at
 once; the rule in its system prompt changes at its next launch. A session started
 with board chat off gets nothing until it is started again. `status` changes
-nothing. It prints the setting, the mode file and where the work log is.
+nothing. It prints the setting, the mode file and where the work log is, and
+then every Claude Code session running in the project with whether its board
+hooks act for it: `ACTIVE` (launched by `squad start`, or recognised in the PM's
+tab and recorded by its hooks) or `NOT ACTIVE`, with where it runs and how to
+start it so that they do. A session that started before this check existed, in
+another tab, or outside zellij shows its text as written; `status` says so.
 
 ## Settings
 
@@ -233,8 +248,17 @@ that ended on an API error. Continuation lines are indented.
   A headless run (`claude -p`) exits as soon as the turn fails and stops its
   hooks, so the failure hook hands its write to a process of its own (`setsid`);
   without `setsid` it writes in place, and the record can be lost there.
-- Only a PM session started with `squad start` on Claude Code is covered. A
-  session you open by hand, a subagent and Codex get nothing.
+- Only the PM on Claude Code is covered: a session started with `squad start`,
+  or one started by hand in the conductor's tab. A session you open elsewhere,
+  a subagent and Codex get nothing. A session first recorded in the
+  conductor's tab and later resumed in another tab, outside zellij or
+  headless is forgotten at that start; only a tab zellij could not read
+  keeps the record. A session already running when the plugin
+  is updated keeps the hooks it started with; start it again.
+- In an interactive session the harness can run the Stop hook while the
+  display hook is still handling the last message. The Stop hook waits up to
+  3.5 seconds, longer than the display hook's own 3-second limit, for the
+  display hook to log it; a shown ANSWER is not read as no reply.
 - The rule travels in the system prompt set at launch. Switching board chat on
   or off changes that prompt only at the next start; until then the hooks
   follow the switch and the next prompt tells the PM.

@@ -54,8 +54,12 @@ class Fixture(unittest.TestCase):
     def env(self, board=True, **extra):
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(('SQUAD_', 'CLAUDE'))}
+        env = {k: v for k, v in env.items() if not k.startswith(('ZELLIJ', 'XDG_STATE'))}
+        # The Stop hook's wait for the display hook is tested on its own
+        # (test_board_session.TheStopWaitsForTheDisplay); elsewhere it is off.
         env.update(HOME=str(self.base), TZ='UTC', SQUAD_SETTINGS=str(self.settings),
-                   CLAUDE_PLUGIN_ROOT=str(PLUGIN), CLAUDE_PROJECT_DIR=str(self.project))
+                   CLAUDE_PLUGIN_ROOT=str(PLUGIN), CLAUDE_PROJECT_DIR=str(self.project),
+                   SQUAD_BOARD_STOP_WAIT='0')
         if board:
             env['SQUAD_BOARD_STATE'] = str(self.state)
         env.update(extra)
