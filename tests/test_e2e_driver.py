@@ -5,7 +5,9 @@ The driver itself is opt-in and needs real zellij and Claude Code; these tests
 import it and call its parts with a fake zellij on PATH and plain sleeping
 processes standing in for Claude Code. No Claude Code or zellij session is started.
 """
+from contextlib import redirect_stdout
 import importlib
+import io
 import json
 import os
 from pathlib import Path
@@ -237,6 +239,40 @@ class AutoModeOffer(unittest.TestCase):
             self.assertIn('auto mode', ' '.join(run.log_lines))
             self.assertIn('No, keep', ' '.join(run.log_lines))
 
+    def test_a_reworded_numbered_offer_is_never_answered(self):
+        # A later wording drawn as a numbered list must not reach the numbered-yes answer.
+        reworded = ('Use auto mode by default from now on?\n\n  \u276f 1. Yes, use auto mode by default\n'
+                    '    2. No\n\n  Enter to confirm\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self.d.Run(Path(tmp) / 'e2e', keep=False)
+            with patch.object(run, 'keys') as keys, self.assertRaises(SystemExit) as raised:
+                run.answer_dialog('work', 7, reworded)
+            keys.assert_not_called()
+            self.assertEqual(raised.exception.code, 3)
+
+    def test_a_mode_named_above_the_user_needs_none_in_the_flags(self):
+        # The launcher names the user's mode only when nothing above it does, and the offer cannot show then.
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            (project / '.claude').mkdir()
+            self.assertEqual(self.d.offer_mode('bypassPermissions', project, None), 'bypassPermissions')
+            (project / '.claude/settings.json').write_text(json.dumps({'permissions': {'defaultMode': 'default'}}))
+            self.assertIsNone(self.d.offer_mode('bypassPermissions', project, None))
+            (project / '.claude/settings.json').unlink()
+            self.assertIsNone(self.d.offer_mode('bypassPermissions', project, {'permissions': {'defaultMode': 'plan'}}))
+
+    def test_a_project_mode_passes_the_dry_run_over_a_bypass_default(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'HOME': tmp}):
+            (Path(tmp) / '.claude').mkdir()
+            (Path(tmp) / '.claude/settings.json').write_text(json.dumps(
+                {'permissions': {'defaultMode': 'bypassPermissions'}, 'skipDangerousModePermissionPrompt': True}))
+            run = self.d.Run(Path(tmp) / 'e2e', keep=False)
+            run.setup()
+            (run.project / '.claude/settings.json').write_text(json.dumps({'permissions': {'defaultMode': 'default'}}))
+            with patch.object(self.d, 'managed_settings', return_value=None):
+                self.d.guard(run)
+            self.assertIn('no session carries Remote Control or push', (run.dir / 'run.log').read_text())
+
     def test_a_named_session_at_rest_reads_idle(self):
         # Claude Code draws a session's -n name in the input box's top rule.
         idle = ('✻ Baked for 28s · done 5:14 PM\n' + '─' * 20 + ' e2e-abcdef-board ─\n❯ \n' + '─' * 40 +
@@ -366,6 +402,22 @@ class Cleaning(unittest.TestCase):
         [folder_hex] = {c[-1][len('e2e-squad-'):] for c in map(json.loads, self.zlog.read_text().splitlines())
                         if c[0] == 'kill-session'}
         self.assert_nothing_left(folder_hex, sessions)
+
+    def test_a_stop_on_the_offer_still_prints_the_results(self):
+        sessions = []
+
+        def check_relay(run):
+            raise SystemExit(3)
+        start = self.fake_start(sessions)
+        steps = ((start, ('1',)), (check_relay, ('2',)))
+        out = io.StringIO()
+        with patch.object(self.d, 'BASE', str(self.base)), patch.object(self.d, 'check_start', start), \
+                patch.object(self.d, 'STEPS', steps), patch.object(self.d, 'guard'), redirect_stdout(out):
+            code = self.d.main(['--only', '2'])
+        self.assertEqual(code, 3)
+        printed = json.loads(out.getvalue()[out.getvalue().index('{'):])
+        self.assertEqual(printed['results']['1']['status'], 'passed')
+        self.assertEqual(printed['results']['2']['status'], 'not reached')
 
     def test_a_term_leaves_nothing_behind(self):
         # The driver runs as its own process; its first check starts the stand-ins and then hangs.

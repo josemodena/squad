@@ -31,7 +31,7 @@ its location does not identify the harness.
 | `squad init apply` | Create missing tracking/configured template resources |
 | `squad init create-board "TITLE"` | Create a GitHub Project using configured ownership |
 | `squad board [--fresh]` | Human-readable board with reported cache age |
-| `squad status` / `squad recover` | JSON recovery summary and effective policy; Claude Code `status` also prints, on stderr, one line per Project Manager role: tab, name, live or dead, idle or busy, last turn, unacked relay items, Remote Control on or off, push on or off |
+| `squad status` / `squad recover` | JSON recovery summary and effective policy; Claude Code `status` also prints, on stderr, one line per Project Manager role: tab, name, live or dead, idle or busy, last turn, unacked relay items, Remote Control on or off, push on or off, permission mode and where it came from |
 | `squad ready [--fresh]`, `squad next [--fresh]` | Shared board reads; current local ownership and quota checks |
 | `squad fields ISSUE --file FILE` | One backed-up, verified group of field changes |
 | `squad api-status` | Local request counters, budgets and cooldowns |

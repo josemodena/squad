@@ -455,6 +455,58 @@ class AutoModeOffer(Fixture):
         self.assertEqual(self.flag_settings(argv), {'permissions': {'defaultMode': 'bypassPermissions'}})
         self.assertEqual(self.mode_of(argv), 'bypassPermissions')
 
+    def assert_work_names_no_mode(self):
+        argv = pm.argv(self.record('work'))
+        self.assertNotIn('--permission-mode', argv)
+        self.assertNotIn('permissions', self.flag_settings(argv))
+
+    def test_a_project_mode_beats_the_user_default(self):
+        # Project settings rank above the user's: the user's (wider) default must not be pinned over them.
+        self.user_mode('bypassPermissions')
+        (self.project / '.claude/settings.json').write_text(json.dumps({'permissions': {'defaultMode': 'default'}}))
+        self.start()
+        self.assert_work_names_no_mode()
+
+    def test_a_local_mode_beats_the_user_default(self):
+        self.user_mode('bypassPermissions')
+        (self.project / '.claude/settings.local.json').write_text(json.dumps({'permissions': {'defaultMode': 'plan'}}))
+        self.start()
+        self.assert_work_names_no_mode()
+
+    def test_a_managed_mode_beats_the_user_default(self):
+        self.user_mode('bypassPermissions')
+        managed = self.base / 'managed-settings.json'
+        managed.write_text(json.dumps({'permissions': {'defaultMode': 'acceptEdits'}}))
+        with patch.object(pm, 'MANAGED', managed):
+            self.start()
+        self.assert_work_names_no_mode()
+
+    def test_the_user_settings_follow_claude_config_dir(self):
+        config_dir = self.base / 'elsewhere'
+        config_dir.mkdir()
+        (config_dir / 'settings.json').write_text(json.dumps({'permissions': {'defaultMode': 'acceptEdits'}}))
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(config_dir)}):
+            self.start()
+        self.assertEqual(self.mode_of(pm.argv(self.record('work'))), 'acceptEdits')
+
+    def test_status_shows_each_mode_and_where_it_came_from(self):
+        import pm_cli
+        self.user_mode('bypassPermissions')
+        self.start()
+        lines = pm_cli.status_lines(self.config())
+        work = next(line for line in lines if line.startswith('work:'))
+        management = next(line for line in lines if line.startswith('management:'))
+        self.assertIn('mode bypassPermissions from your own Claude Code settings', work)
+        self.assertIn('mode default, the launcher\'s default for management', management)
+
+    def test_status_names_the_project_file_that_sets_the_mode(self):
+        import pm_cli
+        self.user_mode('bypassPermissions')
+        (self.project / '.claude/settings.json').write_text(json.dumps({'permissions': {'defaultMode': 'default'}}))
+        self.start()
+        work = next(line for line in pm_cli.status_lines(self.config()) if line.startswith('work:'))
+        self.assertIn('mode default from %s' % (self.project / '.claude/settings.json'), work)
+
     def test_an_unreadable_user_settings_file_names_nothing(self):
         (self.home / '.claude').mkdir()
         (self.home / '.claude/settings.json').write_text('{not json')

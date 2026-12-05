@@ -40,6 +40,8 @@ SCHEMA = 1
 ROLES = ('management', 'work', 'single')
 CLAUDE_FLOOR = (2, 1, 236)
 ACCEPT = json.dumps({'crossSessionInbound': 'accept'})
+# Managed settings rank above every other source, flag settings included.
+MANAGED = Path('/etc/claude-code/managed-settings.json')
 STRIP = ('CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_PROJECT_DIR')
 GREETING = 'Greet the Decider in one ANSWER line and say the work runs in the other tab.'
 TRUST_HINT = ("First run in a folder: Claude Code asks whether you trust it. "
@@ -118,22 +120,64 @@ def trusted(project):
     return any((known.get(str(p)) or {}).get('hasTrustDialogAccepted') is True for p in (path, *path.parents))
 
 
+def user_settings():
+    """The user's own Claude Code settings file, in CLAUDE_CONFIG_DIR when that is set."""
+    return Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude') / 'settings.json'
+
+
 def bypass_accepted():
     try:
-        data = json.loads((Path.home() / '.claude/settings.json').read_text())
+        data = json.loads(user_settings().read_text())
     except (OSError, ValueError):
         return False
     return isinstance(data, dict) and data.get('skipDangerousModePermissionPrompt') is True
 
 
-def user_default_mode():
-    """permissions.defaultMode in the user's own settings, or None."""
+def default_mode(path):
+    """permissions.defaultMode in this settings file, or None."""
     try:
-        data = json.loads((Path.home() / '.claude/settings.json').read_text())
+        data = json.loads(Path(path).read_text())
     except (OSError, ValueError):
         return None
     mode = isinstance(data, dict) and isinstance(data.get('permissions'), dict) and data['permissions'].get('defaultMode')
     return mode if isinstance(mode, str) and mode else None
+
+
+def user_default_mode():
+    """permissions.defaultMode in the user's own settings, or None."""
+    return default_mode(user_settings())
+
+
+def mode_elsewhere(project):
+    """(mode, file) for the first settings source above the user's that names a default mode for a
+    session started in project (managed, then local, then project settings), or None."""
+    for path in (MANAGED, Path(project) / '.claude/settings.local.json', Path(project) / '.claude/settings.json'):
+        mode = default_mode(path)
+        if mode:
+            return mode, path
+    return None
+
+
+def launch_mode(config, role, project):
+    """(mode, text): the mode the launcher names for this session (None: it names none), and the mode the
+    session starts in with where it comes from, as squad status shows it.
+
+    The work and single sessions get the user's own default only when nothing else names a mode:
+    a managed, project or local mode ranks above the user's and is left to Claude Code, so a project
+    that chose a narrower mode never gets the user's wider one."""
+    if role == 'management':
+        mode = config.get('management_permission_mode')
+        return (mode, mode + ' from management_permission_mode') if mode else (
+            'default', "default, the launcher's default for management")
+    mode = config.get('work_permission_mode')
+    if mode:
+        return mode, mode + ' from work_permission_mode'
+    found = mode_elsewhere(project)
+    if found:
+        return None, '%s from %s' % found
+    mode = user_default_mode()
+    return (mode, mode + ' from your own Claude Code settings') if mode else (
+        None, "not named, Claude Code's own default")
 
 
 def started(pid):
@@ -205,7 +249,8 @@ def pinned_mode(record):
     """The session's mode named in its flag settings. Claude Code offers once, over the session's
     first screen, to make auto mode the user's default when the user's settings name another default
     mode and no other settings source names one; a mode named here never raises that offer, and the
-    user's own settings are left as they are."""
+    user's own settings are left as they are. That condition was read from Claude Code 2.1.337's
+    behaviour and is not documented: recheck it after a Claude Code upgrade."""
     mode = record.get('permission_mode')
     return {'permissions': {'defaultMode': mode}} if mode else {}
 
@@ -225,6 +270,7 @@ def new_record(config, role, session, resume_id, topic):
     model, effort = model_config(config, 'claude-code')
     two = role != 'single'
     remote, push = switch(config, 'pm_remote_control'), switch(config, 'pm_push')
+    mode, came_from = launch_mode(config, role, project_of(config))
     record = {'schema': SCHEMA, 'role': role, 'launch_id': uuid.uuid4().hex,
               'session_id': resume_id or str(uuid.uuid4()), 'resume': bool(resume_id),
               'name': own['management' if role == 'management' else 'work'],
@@ -234,8 +280,7 @@ def new_record(config, role, session, resume_id, topic):
               'runtime_dir': str(root(config)), 'pid': None, 'pid_started': None, 'status': 'launching',
               'reason': '', 'started_at': time.time(), 'hook_seen_at': None, 'messaging_socket': None,
               'model': model, 'effort': effort,
-              'permission_mode': (config.get('management_permission_mode') or 'default') if role == 'management'
-              else config.get('work_permission_mode') or user_default_mode(),
+              'permission_mode': mode, 'permission_mode_from': came_from,
               'remote_control': role == 'management' and remote, 'push': role == 'management' and push,
               'pm_remote_control': 'on' if remote else 'off', 'pm_push': 'on' if push else 'off',
               'settings_file': None,

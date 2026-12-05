@@ -11,11 +11,17 @@ Claude Code, the two conversations proved with real zellij and Claude Code
   because no other settings source named a mode. Each launched session now
   names the mode it starts in, in its own flag settings (`--settings`): the
   configured mode, or for the work and single sessions the user's own default
-  when nothing is configured, so the session starts in the same mode as
-  before. The user's settings are not changed. The end-to-end run refuses to
-  launch when a session would not name its mode, never answers that offer
-  (it stops and says what to press in a session of your own), and never types
-  into a screen that shows a dialog. It now reads idle a session at rest whose
+  when nothing is configured and no managed, project or local settings name a
+  mode (those rank above the user's and still apply), so the session starts
+  in the same mode as before. The user's settings are not changed, and are
+  read from `CLAUDE_CONFIG_DIR` when it is set. `squad status` shows each
+  session's mode and where it came from. The condition for the offer was read
+  from Claude Code 2.1.337's behaviour and is not documented: recheck it after
+  a Claude Code upgrade. The end-to-end run refuses to launch when a session
+  would not name a mode the offer needs, never answers that offer (it stops
+  with exit 3 on any dialog that mentions auto mode and a default, prints the
+  results so far and says what to press in a session of your own), and never
+  types into a screen that shows a dialog. It now reads idle a session at rest whose
   input box carries its `-n` name, and the relay check sends a DONE report of
   its own with `relay add --text`, so it no longer needs a working day's STATUS.
 - The conductor could not wake a session started with `-n NAME`, which both

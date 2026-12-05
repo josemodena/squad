@@ -74,9 +74,13 @@ resume, the daily STATUS ask, `squad stop`, `status` and `doctor`, and a first
 run under a fresh HOME with no credentials copied (it stops at the sign-in
 screen). It answers the folder-trust dialog of its own scratch project. It
 never answers Claude Code's offer to make auto mode your default permission
-mode: it refuses to launch when a session's flag settings would not name its
-mode (which keeps that offer away), stops if the offer shows anyway, and
-never types into a screen that shows a dialog.
+mode: when your own settings name a mode and no managed, project or local
+settings do, it refuses to launch unless each session's flag settings name
+its mode (which keeps that offer away); it stops (exit 3) on any dialog that
+mentions auto mode and a default, still printing the results gathered so
+far, and never types into a screen that shows a dialog. A full run needs a
+working day: the daily STATUS ask fires on working days only, so on another
+day check 5 is not reached and the run fails.
 Remote Control and push notifications are always off (`pm_remote_control: off`,
 `pm_push: off`), so a run registers nothing on the account and sends nothing
 to a phone; it reads `squad start --dry-run` first and refuses to launch if

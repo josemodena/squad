@@ -35,7 +35,7 @@ It never needs secrets in this file.
 | `alert_public_repository` | Claude Code: `squad alert` refuses to post when the tracker repository is public (or its visibility cannot be read), because the comment would be public; `allow` posts anyway. Default unset |
 | `management_name`, `work_name` | Claude Code: the names the two sessions answer to; defaults `<folder>-<hash4>-board` and `<folder>-<hash4>-work`, where the folder name is cut to 30 characters of `[A-Za-z0-9_-]` and `hash4` is the first four hex characters of the SHA-256 of the project's absolute path |
 | `management_permission_mode` | Claude Code: the management session's `--permission-mode`; default `default`. Its own settings file allows exactly what an unattended turn needs |
-| `work_permission_mode` | Claude Code: the work (or single) session's `--permission-mode`; default unset, your own default mode. `bypassPermissions` needs the bypass prompt accepted once: `squad start` says how |
+| `work_permission_mode` | Claude Code: the work (or single) session's `--permission-mode`; default unset, your own default mode. When unset and no managed, project or local settings name a mode, the launcher names your own default mode in the session's flag settings; `squad status` shows each session's mode and where it came from. `bypassPermissions` needs the bypass prompt accepted once: `squad start` says how |
 | `transcripts_dir`, `memory_store` | Optional housekeeping report inputs |
 | `harness_changelog_url`, `harness_version_file`, `harness_watchlist` | Optional harness-release review |
 

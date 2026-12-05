@@ -77,8 +77,12 @@ QUIET = ('pm_remote_control: off', 'pm_push: off')
 MODEL = os.environ.get('E2E_MODEL', 'haiku')
 TURN = float(os.environ.get('E2E_TURN_TIMEOUT', '240'))
 CODEWORD = 'BLUEFINCH-%s' % secrets.token_hex(2).upper()
-# Claude Code's one-time offer to make auto mode the user's default permission mode.
-AUTO_OFFER = re.compile(r'auto mode (?:as )?your default permission mode|set auto mode as my default', re.I)
+
+
+def auto_offer(flat):
+    """True for any screen that mentions auto mode together with a default: Claude Code's one-time offer
+    to make auto mode the user's default permission mode, however a later version words or draws it."""
+    return bool(re.search(r'auto[ -]?mode', flat, re.I) and re.search(r'default', flat, re.I))
 
 
 class Run:
@@ -321,7 +325,7 @@ class Run:
             return
         self.dialogs.append({'role': role, 'at': time.strftime('%H:%M:%S'), 'screen': flat[-700:]})
         self.log('dialog in %s: %s' % (role, flat[-300:]))
-        if AUTO_OFFER.search(flat):
+        if auto_offer(flat):
             # Either answer is recorded in the user's own Claude Code files ("Yes" makes auto mode their
             # default), and the launcher's flag settings should have kept this screen away: stop.
             self.log('STOPPED: Claude Code offers to make auto mode your default permission mode in the %s '
@@ -440,6 +444,26 @@ def user_mode(home=None):
     return mode if isinstance(mode, str) and mode else None
 
 
+def offer_mode(mode, project, managed=None):
+    """The user's default mode when it is the one a session in project would start in, or None.
+
+    As the launcher reads it: managed, local and project settings rank above the user's, and when one
+    of them names a mode the launcher names none and the offer cannot show, so nothing is refused."""
+    for data in [managed] + [read_settings(Path(project) / '.claude' / name)
+                             for name in ('settings.local.json', 'settings.json')]:
+        named = isinstance(data, dict) and isinstance(data.get('permissions'), dict) and data['permissions'].get('defaultMode')
+        if isinstance(named, str) and named:
+            return None
+    return mode
+
+
+def read_settings(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
 def managed_settings():
     try:
         return json.loads(MANAGED.read_text())
@@ -456,7 +480,8 @@ def guard(run, cwd=None, env=None):
     except ValueError:
         plan = {}
     home = (env or {}).get('HOME') or os.environ.get('HOME')
-    reasons = refusal(plan, managed_settings(), user_mode(home)) if out.returncode == 0 else [
+    managed = managed_settings()
+    reasons = refusal(plan, managed, offer_mode(user_mode(home), cwd or run.project, managed)) if out.returncode == 0 else [
         'squad start --dry-run exited %d: %s' % (out.returncode, out.stderr.strip()[-300:])]
     if reasons:
         run.log('REFUSED: ' + '; '.join(reasons))
@@ -1049,6 +1074,7 @@ def main(argv=None):
         if a.sweep:
             return 0
         run = Run(base, a.keep)
+        stopped = None
         try:
             run.setup()
             guard(run)
@@ -1065,6 +1091,11 @@ def main(argv=None):
                     for check in checks:
                         if check in wanted:
                             run.result(check, 'failed', '%s raised %r' % (step.__name__, error))
+        except SystemExit as stop:
+            # The stop on the auto mode offer still prints what was gathered; other exits do not.
+            if stop.code != 3:
+                raise
+            stopped = 3
         finally:
             # A second signal must not cut the cleaning short.
             for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
@@ -1074,7 +1105,7 @@ def main(argv=None):
     for check in missing:
         run.log('CHECK %s: NOT REACHED' % check)
     print(json.dumps({'results': run.results, 'defects': run.defects, 'dialogs': run.dialogs}, indent=2))
-    return code
+    return stopped or code
 
 
 if __name__ == '__main__':
