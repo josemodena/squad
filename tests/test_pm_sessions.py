@@ -938,6 +938,62 @@ class Legacy(Fixture):
             self.start()
         self.assertEqual(self.actions('close-tab-by-id'), [])
 
+    def activity(self, pane, sid, **values):
+        sessions = self.base / 'scratch/conductor-sessions'
+        sessions.mkdir(parents=True, exist_ok=True)
+        record = {'session_id': sid, 'zellij_session': 'claude', 'zellij_pane': str(pane),
+                  'harness_pid': os.getpid(), 'harness_started': own_start(), 'started_at': 5}
+        record.update(values)
+        (sessions / (sid + '.json')).write_text(json.dumps(record))
+
+    def never_touched(self):
+        self.assertEqual(self.actions('close-tab-by-id'), [])
+        self.assertEqual(self.actions('new-tab'), [])
+        self.assertEqual([c for c in self.calls() if len(c) > 3 and c[3].startswith('write')], [])
+
+    def test_hand_started_management_is_never_closed_even_with_repair(self):
+        self.add_tab('board', 8)
+        self.activity(108, '99999999-9999-4999-8999-999999999999')
+        for repair in (False, True):
+            with self.assertRaisesRegex(ValueError, 'did not start.*Type /exit in tab board, then run squad start'):
+                self.start(repair=repair)
+        self.never_touched()
+
+    def test_both_hand_started_sessions_named_in_one_message_then_switched(self):
+        self.add_tab('lead', 7)
+        self.add_tab('board', 8)
+        self.activity(107, '44444444-4444-4444-8444-444444444444')
+        self.activity(108, '99999999-9999-4999-8999-999999999999')
+        with self.assertRaises(ValueError) as caught:
+            self.start()
+        said = str(caught.exception)
+        self.assertIn('Type /exit in tab lead and in tab board, then run squad start again', said)
+        self.assertIn('carries on as the work session', said)
+        self.never_touched()
+        # The owner types /exit in both and closes the two tabs: the work conversation is resumed.
+        for pane, sid in ((107, '44444444-4444-4444-8444-444444444444'), (108, '99999999-9999-4999-8999-999999999999')):
+            self.activity(pane, sid, harness_pid=DEAD_PID, ended_at=9)
+        state = self.zstate()
+        state['sessions']['claude']['tabs'] = [t for t in self.tabs() if t['name'] not in ('lead', 'board')]
+        self.zstate(state)
+        adopt = pm.read(self.directory() / 'adopt.json')
+        self.assertEqual(adopt['session_id'], '44444444-4444-4444-8444-444444444444')
+        adopt['harness_pid'] = DEAD_PID
+        pm.atomic(self.directory() / 'adopt.json', adopt)
+        self.start()
+        work = self.record('work')
+        self.assertTrue(work['resume'])
+        self.assertEqual(work['session_id'], '44444444-4444-4444-8444-444444444444')
+        self.assertFalse(self.record('management')['resume'])
+
+    def test_hand_started_single_session_named_plainly(self):
+        self.write_settings()
+        self.add_tab('lead', 7)
+        self.activity(107, '44444444-4444-4444-8444-444444444444')
+        with self.assertRaisesRegex(ValueError, 'did not start.*carries on as the Project Manager session'):
+            self.start(repair=True)
+        self.never_touched()
+
     def test_hand_started_pm_over_a_dead_record_is_not_closed(self):
         self.add_tab('lead', 7)
         self.put_record('work', tab_id=7, session_id='22222222-2222-4222-8222-222222222222')

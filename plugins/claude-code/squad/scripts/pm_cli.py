@@ -261,11 +261,8 @@ def hand_started(config, role, record):
         tabs, panes = pm.layout(session)
     except (ValueError, KeyError, OSError):
         return None
-    ids = [key.split('_', 1)[1] for key, tab_id in panes.items() if tabs.get(tab_id) == tab and key.startswith('terminal_')]
-    found, _why = wake.select_record(config, session, ids)
-    if found and not (pm.live(record) and found.get('session_id') == record.get('session_id')):
-        return tab, found.get('session_id')
-    return None
+    found = pm.stranger(config, session, tabs, panes, role, record)
+    return (tab, found.get('session_id')) if found else None
 
 
 def remote_and_push(config):

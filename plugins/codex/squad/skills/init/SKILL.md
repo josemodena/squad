@@ -62,6 +62,11 @@ Copy `${PLUGIN_ROOT}/skills/init/assets/squad.local.md` to
 `.codex/squad.local.md` in the project and replace every value with the
 answers. Keep the shape: a list stays a list. Put nothing secret in it.
 
+Writing this file changes the project's tree. Tell the person in one plain
+line: "`.codex/squad.local.md` changed; save it on a branch with a pull request
+(gitw.sh start, save, submit), or list it in .gitignore to keep it on this
+machine." Never leave it unsaved on main without saying so.
+
 Create the two release-review files named in step 12, if any: put the version
 currently installed in one, and one watch-list term per line in the other.
 

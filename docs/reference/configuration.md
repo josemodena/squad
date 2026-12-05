@@ -169,6 +169,18 @@ never because a tab has its name; its tab is looked up by `tab_id`.
   leftover tab and resumes that conversation as the work (or single) role. When no
   process can be tied to it (a 0.9.1 meeting, or a tab whose hooks recorded no
   harness process), the refusal adds that only `squad start --repair` closes it.
+- A live conversation that `squad start` did not start (one started by hand, with
+  no role record) in a role's tab, `conductor_tab` or `management_tab`, is found
+  by its activity record. `squad start` then opens nothing and names every such
+  tab in one message: type /exit in each and run `squad start` again; the
+  conversation from the work (or single) tab carries on as that role, resumed, and
+  the management session starts new. It never closes or types into such a
+  conversation, `--repair` included. See
+  [moving from one conversation to two](../guides/migration.md#move-from-one-conversation-to-two).
+- The unsaved-work warning at a turn's end goes to the work (or single) session
+  only. The management session the record names never gets it; when its record
+  cannot be read, the session's role variable decides, so a work or single
+  session never loses the warning.
 - With `pm_sessions: two` the work tab opens first and the management tab last, so
   you land on management. In a folder Claude Code does not trust yet, the work tab
   waits up to 30 minutes for the management session to start (you answer the trust

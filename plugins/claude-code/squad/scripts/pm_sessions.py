@@ -12,6 +12,7 @@ names runs, whatever its tab is called. See docs/reference/configuration.md.
     pm_sessions.py _run ROLE LAUNCH_ID [--dir DIR]   (the tab's command; execs claude)
     pm_sessions.py _hook                             (SessionStart; stdin is the hook input)
     pm_sessions.py _prompt | _stop | _end            (UserPromptSubmit, Stop, SessionEnd)
+    pm_sessions.py _dirty                            (Stop: warn or quiet for the unsaved-work warning)
 """
 import argparse
 import calendar
@@ -559,10 +560,46 @@ def legacy(config, session, directory, record, tabs, panes, repair=False):
     if record is not None and (live(record) or not found):
         return None  # our own role's tab, or a crashed one: reconcile handles it
     found = found or {}
+    remember(path, tab, tab_id, session, found)
+    raise ValueError(exit_hint(tab, bool(found.get('harness_pid'))))
+
+
+def remember(path, tab, tab_id, session, found):
+    """The adoption of a conversation in conductor_tab: once it has ended, squad start resumes it."""
     atomic(path, {'source': 'tab', 'tab': tab, 'tab_id': tab_id, 'zellij_session': session,
                   'session_id': found.get('session_id'), 'harness_pid': found.get('harness_pid'),
                   'harness_started': found.get('harness_started'), 'at': time.time()})
-    raise ValueError(exit_hint(tab, bool(found.get('harness_pid'))))
+
+
+def stranger(config, session, tabs, panes, role, record):
+    """The activity record of a live conversation in this role's tab that squad start did not start
+    (one started by hand), or None. Only the live role's own session id is ours."""
+    tab = tab_for(config, role)
+    ids = [key.split('_', 1)[1] for key, t in panes.items() if tabs.get(t) == tab and key.startswith('terminal_')]
+    if not ids:
+        return None
+    found, _why = wake.select_record(config, session, ids)
+    if not found or (live(record) and found.get('session_id') == record.get('session_id')):
+        return None
+    return found
+
+
+def strangers_hint(found):
+    """One plain refusal for conversations squad start did not start: found is [(role, tab)]."""
+    where = ' and '.join('tab %s' % tab for _, tab in found)
+    text = ('squad start found a Project Manager conversation that it did not start in %s, so it opened nothing: '
+            'it never closes or types into a conversation it did not start. Type /exit in %s, then run squad '
+            'start again to switch over' % (where, ' and in '.join('tab %s' % tab for _, tab in found)))
+    carried = [(role, tab) for role, tab in found if role != 'management']
+    if carried:
+        role, tab = carried[0]
+        text += '; the conversation in tab %s carries on as the %s session' % (
+            tab, 'work' if role == 'work' else 'Project Manager')
+    board = [tab for role, tab in found if role == 'management']
+    if board:
+        text += ('; the management session starts new. If tab %s stays open after /exit, close it or run '
+                 'squad start --repair' % board[0])
+    return text + '. To keep working as you are, leave them and do not run squad start.'
 
 
 def release_hold(config):
@@ -642,6 +679,17 @@ def start(config, role='both', topic='delivery', background=False, repair=False,
         # A session this run created holds zellij's default shell tab: it goes once ours are open,
         # but only while it is provably that empty shell (see bare_shell).
         empty = bare_shell(session, config, directory) if brought == 'created' else None
+        # A conversation started by hand in a role's tab is never closed or typed into: name every one, then stop.
+        found = []
+        for name in roles:
+            hit = stranger(config, session, tabs, panes, name, load(directory, name))
+            if hit:
+                found.append((name, tab_for(config, name)))
+                if name != 'management' and not (directory / 'adopt.json').exists():
+                    remember(directory / 'adopt.json', tab_for(config, name),
+                             panes.get('terminal_%s' % hit.get('zellij_pane')), session, hit)
+        if found:
+            raise ValueError(strangers_hint(found))
         ours = set()
         decisions = {}
         for name in roles:
@@ -962,6 +1010,24 @@ def prompt_hook(raw):
                                               'additionalContext': '\n'.join(lines)}})
 
 
+def dirty_verdict(raw):
+    """Stop, the unsaved-work warning in a session whose variables say management: 'quiet' for the
+    management session the record names, 'warn' for any other session (one that inherited the
+    variables, say). A record that cannot be read leaves the variables to decide: 'quiet'."""
+    launch = os.environ.get('SQUAD_PM_LAUNCH')
+    if os.environ.get('SQUAD_PM_ROLE') != 'management' or not launch:
+        return 'warn'
+    try:
+        payload = json.loads(raw or '{}')
+        record = load(pm_dir(hook_config()), 'management')
+    except (OSError, ValueError):
+        return 'quiet'
+    if not isinstance(record, dict):
+        return 'quiet'
+    sid = payload.get('session_id') if isinstance(payload, dict) else None
+    return 'quiet' if record.get('launch_id') == launch and record.get('session_id') == sid else 'warn'
+
+
 def setting(config, key, default):
     # board_status_time and board_quiet_days (0.9.x) are read for one release.
     return str(config.get(key) or config.get('board_' + key) or default).strip()
@@ -1148,6 +1214,7 @@ def status(config):
 def main(args=None):
     args = sys.argv[1:] if args is None else args
     hooks = {'_hook': hook, '_prompt': prompt_hook, '_stop': stop_hook, '_end': lambda raw: session_end(),
+             '_dirty': dirty_verdict,
              '_retired': lambda raw: retired_notice(hook_config())}
     if args[:1] and args[0] in hooks:
         try:

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+Claude Code, the switch to two conversations:
+
+- The unsaved-work warning at a turn's end goes to the work session only; the
+  management session, which never changes files, no longer gets it. With one
+  session nothing changes. A management record that cannot be read leaves the
+  session's role variable to decide.
+- `squad start` finds a live Project Manager conversation it did not start (one
+  started by hand) in the work or the management tab, names every such tab in one
+  message and opens nothing. It never closes or types into it, `--repair`
+  included; before, `--repair` closed a hand-started management tab. After /exit
+  the work tab's conversation carries on as the work session. The migration guide
+  has the steps for moving from one conversation to two.
+- No Squad command writes the settings file; the init skill, which does, now
+  tells the person in one line that it changed and how to save it.
+
 Claude Code, the two conversations proved with real zellij and Claude Code
 (`tests/e2e/two-sessions.sh`, opt-in, never in CI). What the fakes hid:
 

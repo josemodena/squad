@@ -93,3 +93,32 @@ and the session start and `squad doctor` each say once which keys are ignored.
    sooner if you do not need it.
 
 Rollback: reinstall 0.9.1 from its tag and put `board_chat: on` back.
+
+## Move from one conversation to two
+
+Claude Code only. You already talk to a Project Manager, perhaps started by hand
+in a tab, and want the two conversations: management, which you talk to, and work.
+
+1. Set `pm_sessions: two` in `.claude/squad.local.md`. When that file is tracked
+   in git, this edit is unsaved work on main: save it the way the project saves
+   any change, on a branch with a pull request (`gitw.sh start`, then
+   `gitw.sh save` and `gitw.sh submit`), or keep the file out of git with
+   `.gitignore` if it holds per-machine values only.
+2. Let the running Project Manager finish its turn and reconcile its workers.
+3. Run `squad start`. If it finds a Project Manager conversation it did not start
+   in the work tab (`conductor_tab`, default `lead`) or the management tab
+   (`management_tab`, default `board`), it opens nothing and names those tabs.
+   It never closes or types into them.
+4. Choose:
+   - Switch over: type `/exit` in each named tab, then run `squad start` again.
+     The conversation from the work tab carries on as the work session, resumed
+     with its history; this is how an existing conversation is adopted. The
+     management session starts new, with its role text. If the management tab
+     stays open after `/exit`, close it or run `squad start --repair`.
+   - Keep working as you are: leave the tabs and do not run `squad start`.
+
+Squad finds such a conversation by the tab it runs in and the activity record its
+hooks wrote. A conversation in a tab of another name is not seen: close it yourself
+before `squad start`. A running conversation cannot become a role in place,
+because it was started without the role's settings, permissions and role text;
+hence `/exit` and a resume.
