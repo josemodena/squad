@@ -24,6 +24,11 @@ Use an authenticated harness and Zellij with support for an initial command afte
 `meeting_zellij_session` to an existing session. Squad checks the environment;
 it does not assume a session is absent because an agent cannot see a terminal.
 
+Each Claude Code conversation Squad starts names its permission mode in its own
+session settings, so Claude Code does not stop at its offer to make auto mode
+your default; your own settings stay as they are. If that offer ever shows in
+a Squad tab, choose "No, keep ..." to keep your current default.
+
 For Codex, prepare the managed-session services once:
 
 ```bash

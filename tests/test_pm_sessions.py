@@ -390,6 +390,130 @@ class RemoteControlAndPush(Fixture):
         self.assertEqual(self.calls(), [])
 
 
+class AutoModeOffer(Fixture):
+    """Claude Code offers once to make auto mode the default when the user's settings name another
+    default mode and no other settings source names one. Every launched session's flag settings name
+    the mode it starts in, so the offer never covers a launched session; the user's settings stay as
+    they are."""
+
+    def flag_settings(self, argv):
+        value = argv[argv.index('--settings') + 1]
+        return json.loads(Path(value).read_text() if value.startswith('/') else value)
+
+    def user_mode(self, mode):
+        (self.home / '.claude').mkdir(exist_ok=True)
+        (self.home / '.claude/settings.json').write_text(json.dumps(
+            {'permissions': {'defaultMode': mode}, 'skipDangerousModePermissionPrompt': True}))
+
+    def mode_of(self, argv):
+        return argv[argv.index('--permission-mode') + 1] if '--permission-mode' in argv else None
+
+    def test_every_session_names_its_mode_in_flag_settings_over_a_bypass_default(self):
+        self.user_mode('bypassPermissions')
+        before = (self.home / '.claude/settings.json').read_text()
+        self.start()
+        for role, mode in (('management', 'default'), ('work', 'bypassPermissions')):
+            argv = pm.argv(self.record(role))
+            self.assertEqual(self.flag_settings(argv)['permissions']['defaultMode'], mode, role)
+            self.assertEqual(self.mode_of(argv), mode, role)
+        self.assertEqual((self.home / '.claude/settings.json').read_text(), before)
+
+    def test_configured_modes_win_and_are_named(self):
+        self.user_mode('bypassPermissions')
+        self.write_settings(pm_sessions='two', work_permission_mode='acceptEdits', management_permission_mode='plan')
+        self.start()
+        for role, mode in (('management', 'plan'), ('work', 'acceptEdits')):
+            argv = pm.argv(self.record(role))
+            self.assertEqual(self.flag_settings(argv)['permissions']['defaultMode'], mode, role)
+            self.assertEqual(self.mode_of(argv), mode, role)
+
+    def test_management_keeps_its_allow_list_beside_the_mode(self):
+        self.user_mode('acceptEdits')
+        self.start()
+        data = json.loads((self.directory() / 'management-settings.json').read_text())
+        self.assertEqual(data['permissions']['defaultMode'], 'default')
+        self.assertIn('SendMessage', data['permissions']['allow'])
+
+    def test_dry_run_shows_the_mode_in_both_flag_settings(self):
+        self.user_mode('bypassPermissions')
+        plan = self.start(dry_run=True)
+        work = [r for r in plan['roles'] if r['role'] == 'work'][0]['argv']
+        self.assertEqual(json.loads(work[work.index('--settings') + 1])['permissions']['defaultMode'], 'bypassPermissions')
+        self.assertEqual(plan['management_settings']['permissions']['defaultMode'], 'default')
+
+    def test_no_user_default_leaves_work_as_before(self):
+        self.start()
+        argv = pm.argv(self.record('work'))
+        self.assertEqual(self.flag_settings(argv), {'crossSessionInbound': 'accept'})
+        self.assertNotIn('--permission-mode', argv)
+
+    def test_the_single_session_names_the_user_mode_too(self):
+        self.write_settings(pm_sessions='one')
+        self.user_mode('bypassPermissions')
+        self.start()
+        argv = pm.argv(self.record('single'))
+        self.assertEqual(self.flag_settings(argv), {'permissions': {'defaultMode': 'bypassPermissions'}})
+        self.assertEqual(self.mode_of(argv), 'bypassPermissions')
+
+    def assert_work_names_no_mode(self):
+        argv = pm.argv(self.record('work'))
+        self.assertNotIn('--permission-mode', argv)
+        self.assertNotIn('permissions', self.flag_settings(argv))
+
+    def test_a_project_mode_beats_the_user_default(self):
+        # Project settings rank above the user's: the user's (wider) default must not be pinned over them.
+        self.user_mode('bypassPermissions')
+        (self.project / '.claude/settings.json').write_text(json.dumps({'permissions': {'defaultMode': 'default'}}))
+        self.start()
+        self.assert_work_names_no_mode()
+
+    def test_a_local_mode_beats_the_user_default(self):
+        self.user_mode('bypassPermissions')
+        (self.project / '.claude/settings.local.json').write_text(json.dumps({'permissions': {'defaultMode': 'plan'}}))
+        self.start()
+        self.assert_work_names_no_mode()
+
+    def test_a_managed_mode_beats_the_user_default(self):
+        self.user_mode('bypassPermissions')
+        managed = self.base / 'managed-settings.json'
+        managed.write_text(json.dumps({'permissions': {'defaultMode': 'acceptEdits'}}))
+        with patch.object(pm, 'MANAGED', managed):
+            self.start()
+        self.assert_work_names_no_mode()
+
+    def test_the_user_settings_follow_claude_config_dir(self):
+        config_dir = self.base / 'elsewhere'
+        config_dir.mkdir()
+        (config_dir / 'settings.json').write_text(json.dumps({'permissions': {'defaultMode': 'acceptEdits'}}))
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(config_dir)}):
+            self.start()
+        self.assertEqual(self.mode_of(pm.argv(self.record('work'))), 'acceptEdits')
+
+    def test_status_shows_each_mode_and_where_it_came_from(self):
+        import pm_cli
+        self.user_mode('bypassPermissions')
+        self.start()
+        lines = pm_cli.status_lines(self.config())
+        work = next(line for line in lines if line.startswith('work:'))
+        management = next(line for line in lines if line.startswith('management:'))
+        self.assertIn('mode bypassPermissions from your own Claude Code settings', work)
+        self.assertIn('mode default, the launcher\'s default for management', management)
+
+    def test_status_names_the_project_file_that_sets_the_mode(self):
+        import pm_cli
+        self.user_mode('bypassPermissions')
+        (self.project / '.claude/settings.json').write_text(json.dumps({'permissions': {'defaultMode': 'default'}}))
+        self.start()
+        work = next(line for line in pm_cli.status_lines(self.config()) if line.startswith('work:'))
+        self.assertIn('mode default from %s' % (self.project / '.claude/settings.json'), work)
+
+    def test_an_unreadable_user_settings_file_names_nothing(self):
+        (self.home / '.claude').mkdir()
+        (self.home / '.claude/settings.json').write_text('{not json')
+        self.start()
+        self.assertNotIn('--permission-mode', pm.argv(self.record('work')))
+
+
 class Runner(Fixture):
     def launched(self, role):
         return self.record(role)['launch_id']

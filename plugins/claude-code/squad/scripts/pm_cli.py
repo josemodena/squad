@@ -223,10 +223,12 @@ def status_lines(config):
         pending = [i for i, _ in pm.pending(pm.pm_dir(config), role)[0]] if role != 'single' else []
         # A record from before pm_push has no push key: the management session pushed then.
         push = record.get('push', role == 'management')
-        lines.append('%s: tab %s, name %s, %s, %s, last turn %s, relay %s, Remote Control %s, push %s' % (
+        # A record from before permission_mode_from names only the mode it passed, if any.
+        mode = record.get('permission_mode_from') or record.get('permission_mode') or 'not recorded'
+        lines.append('%s: tab %s, name %s, %s, %s, last turn %s, relay %s, Remote Control %s, push %s, mode %s' % (
             role, record.get('tab'), record.get('name'), 'live' if alive else 'dead', state, last,
             ('unacked ' + ', '.join(pending)) if pending else 'nothing unacked',
-            'on' if record.get('remote_control') else 'off', 'on' if push else 'off'))
+            'on' if record.get('remote_control') else 'off', 'on' if push else 'off', mode))
     return lines
 
 

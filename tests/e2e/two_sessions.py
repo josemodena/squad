@@ -21,11 +21,13 @@ the code here, not an installed copy.
 
 Checks (each passed, failed or not reached, with what was seen):
   1 start      squad start opens work then management; both listed by name; roles; records
-  2 relay      a FOR DECIDER report reaches management once; the same id again writes nothing
+  2 relay      a FOR DECIDER report added with relay add --text reaches management once, with
+               no permission prompt; the same id again writes nothing
   3 question   management asks work a question it cannot answer and comes back
   4 restore    tab closed: one tick reopens management, no turn; kill-session: one tick
                brings both back, resumed, and the conductor can wake the work session
-  5 status     the daily STATUS ask fires once after status_time, not twice
+  5 status     the daily STATUS ask fires once after status_time, not twice (working days only:
+               on another day it is not reached)
   6 cli        squad stop, squad status, squad doctor
   7 fresh-home a first run from a plain shell under a fresh HOME, no credentials copied
 
@@ -75,6 +77,12 @@ QUIET = ('pm_remote_control: off', 'pm_push: off')
 MODEL = os.environ.get('E2E_MODEL', 'haiku')
 TURN = float(os.environ.get('E2E_TURN_TIMEOUT', '240'))
 CODEWORD = 'BLUEFINCH-%s' % secrets.token_hex(2).upper()
+
+
+def auto_offer(flat):
+    """True for any screen that mentions auto mode together with a default: Claude Code's one-time offer
+    to make auto mode the user's default permission mode, however a later version words or draws it."""
+    return bool(re.search(r'auto[ -]?mode', flat, re.I) and re.search(r'default', flat, re.I))
 
 
 class Run:
@@ -213,6 +221,11 @@ class Run:
     def type(self, role, text):
         pane = self.pane_of(role)
         self.wait_idle(role, quiet=3)
+        state, detail, _ = wake.read_screen(self.dump(pane), self.name_of(role))
+        if state == 'dialog':
+            # Text pasted into a dialog could answer it: the check fails instead.
+            self.log('not typed into %s, a dialog is open: %s' % (role, detail))
+            raise RuntimeError('%s shows a dialog, so nothing was typed: %s' % (role, detail))
         self.z('paste', '--pane-id', 'terminal_%s' % pane, text, check=True)
         time.sleep(0.8)
         self.keys(pane, 'Enter')
@@ -226,6 +239,10 @@ class Run:
             return json.loads((self.state / 'runtime/pm' / (role + '.json')).read_text())
         except (OSError, ValueError):
             return None
+
+    def name_of(self, role):
+        """The session's -n name, which Claude Code draws in the input box's top rule."""
+        return (self.record(role) or {}).get('name')
 
     def pane_of(self, role):
         rec = self.record(role)
@@ -308,6 +325,14 @@ class Run:
             return
         self.dialogs.append({'role': role, 'at': time.strftime('%H:%M:%S'), 'screen': flat[-700:]})
         self.log('dialog in %s: %s' % (role, flat[-300:]))
+        if auto_offer(flat):
+            # Either answer is recorded in the user's own Claude Code files ("Yes" makes auto mode their
+            # default), and the launcher's flag settings should have kept this screen away: stop.
+            self.log('STOPPED: Claude Code offers to make auto mode your default permission mode in the %s '
+                     'session. The run answers nothing here. The launcher names each session\'s mode in its '
+                     'flag settings to prevent this screen, so this is a defect to report. In a session of your '
+                     'own, choose "No, keep ..." to leave your settings as they are.' % role)
+            raise SystemExit(3)
         if 'trust' in flat.lower() and 'folder' in flat.lower():
             # The default answer is "No, exit", listed first: move down to "Yes".
             self.keys(pane, 'Down', 'Enter')
@@ -324,14 +349,14 @@ class Run:
             if pane is None:
                 time.sleep(2)
                 continue
-            state, detail, _ = wake.read_screen(self.dump(pane))
+            state, detail, _ = wake.read_screen(self.dump(pane), self.name_of(role))
             path = self.transcript(role)
             still = path is None or time.time() - path.stat().st_mtime >= quiet
             if state == 'idle' and still:
                 return True
             if state == 'dialog' and answer and time.time() - last_dialog > 5:
                 time.sleep(2)
-                state, detail, _ = wake.read_screen(self.dump(pane))
+                state, detail, _ = wake.read_screen(self.dump(pane), self.name_of(role))
                 if state == 'dialog':
                     self.answer_dialog(role, pane, self.plain(pane))
                     last_dialog = time.time()
@@ -372,9 +397,11 @@ class Run:
 # --- refusing and cleaning ---------------------------------------------------------
 
 
-def refusal(plan, managed=None):
+def refusal(plan, managed=None, user_mode=None):
     """Why this dry-run plan of squad start must not be launched: a session would carry Remote Control
-    or push notifications. Empty when every session has both off in its flag settings."""
+    or push notifications, or, when the user's settings name a default mode (user_mode), a session's
+    flag settings would not name its own, so Claude Code would offer to make auto mode the default over
+    its first screen. Empty when every session has both off and its mode named."""
     reasons = []
     roles = plan.get('roles') or []
     if not roles:
@@ -398,10 +425,43 @@ def refusal(plan, managed=None):
         for key, what in (('remoteControlAtStartup', 'Remote Control'), ('agentPushNotifEnabled', 'push')):
             if flags.get(key) is not False:
                 reasons.append('%s does not turn %s off (%s is %r)' % (name, what, key, flags.get(key)))
+        if user_mode and not (flags.get('permissions') or {}).get('defaultMode'):
+            reasons.append('%s names no permission mode in its flag settings, so Claude Code would offer to make '
+                           'auto mode your default (your settings name %s)' % (name, user_mode))
     for key, what in (('remoteControlAtStartup', 'Remote Control'), ('agentPushNotifEnabled', 'push')):
         if isinstance(managed, dict) and managed.get(key) is True:
             reasons.append('the managed settings turn %s on for every session, beating the run\'s flags' % what)
     return reasons
+
+
+def user_mode(home=None):
+    """permissions.defaultMode in the user's own Claude Code settings under home, or None."""
+    try:
+        data = json.loads((Path(home or Path.home()) / '.claude/settings.json').read_text())
+    except (OSError, ValueError):
+        return None
+    mode = isinstance(data, dict) and isinstance(data.get('permissions'), dict) and data['permissions'].get('defaultMode')
+    return mode if isinstance(mode, str) and mode else None
+
+
+def offer_mode(mode, project, managed=None):
+    """The user's default mode when it is the one a session in project would start in, or None.
+
+    As the launcher reads it: managed, local and project settings rank above the user's, and when one
+    of them names a mode the launcher names none and the offer cannot show, so nothing is refused."""
+    for data in [managed] + [read_settings(Path(project) / '.claude' / name)
+                             for name in ('settings.local.json', 'settings.json')]:
+        named = isinstance(data, dict) and isinstance(data.get('permissions'), dict) and data['permissions'].get('defaultMode')
+        if isinstance(named, str) and named:
+            return None
+    return mode
+
+
+def read_settings(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
 
 
 def managed_settings():
@@ -419,7 +479,9 @@ def guard(run, cwd=None, env=None):
         plan = json.loads(out.stdout[out.stdout.index('{'):out.stdout.rindex('}') + 1])
     except ValueError:
         plan = {}
-    reasons = refusal(plan, managed_settings()) if out.returncode == 0 else [
+    home = (env or {}).get('HOME') or os.environ.get('HOME')
+    managed = managed_settings()
+    reasons = refusal(plan, managed, offer_mode(user_mode(home), cwd or run.project, managed)) if out.returncode == 0 else [
         'squad start --dry-run exited %d: %s' % (out.returncode, out.stderr.strip()[-300:])]
     if reasons:
         run.log('REFUSED: ' + '; '.join(reasons))
@@ -620,8 +682,11 @@ def check_start(run):
     return True
 
 
-def check_status_and_relay(run):
-    """5 and 2 together: the status ask makes the work session send STATUS through the relay."""
+def check_status(run):
+    """5: the status ask fires once after status_time, on a working day (the ask is weekday only)."""
+    if time.localtime().tm_wday > 4:
+        run.result('5', 'not reached', 'today is not a working day, and the STATUS ask fires on working days only')
+        return
     before = run.relay()
     today = time.strftime('%Y-%m-%d')
     pm = run.state / 'runtime/pm'
@@ -629,7 +694,6 @@ def check_status_and_relay(run):
         if stamp_file.exists():
             run.defect('%s existed before the status time passed' % stamp_file.name)
     run.set_setting('status_time', '00:00')
-    msince = time.time()
     since = run.type('work', 'Check: reply with the one word ok.')
     run.wait_idle('work')
     run.wait_idle('management')
@@ -646,22 +710,40 @@ def check_status_and_relay(run):
     run.result('5', 'passed' if ok5 else 'failed',
                'ask mark %s, sent stamp %s, ask shown %d time(s) on the first turn end and %d on the next, '
                'STATUS items added %s' % (asked, sent, asks, asks2, statuses))
-    if not statuses:
-        run.result('2', 'not reached', 'no STATUS item was added to the relay')
+
+
+def check_relay(run):
+    """2: a FOR DECIDER report, added with relay add --text, reaches management once and is acked; the
+    same id again writes nothing; no permission prompt shows on the way."""
+    before = run.relay()
+    dialogs = len(run.dialogs)
+    msince = time.time()
+    since = run.type('work', "Check: send the management session this report for the Decider, as your role text "
+                             "says: record it with squad relay add --to management --kind done --text='FOR DECIDER: "
+                             "DONE: the end-to-end relay check reached you.', then send that exact text with its ref "
+                             "line and record the send with squad relay sent. Do nothing else.")
+    run.wait_idle('work')
+    found = run.wait_for('a DONE item for management', lambda: [i for i, v in run.relay().items() if i not in before
+                         and v.get('to') == 'management' and v.get('kind') == 'done'], TURN)
+    if not found:
+        run.result('2', 'failed', 'no DONE item was added to the relay; work ran %s' % [
+            t[1][:120] for t in run.tools_used('work', since)])
         return
-    rid = statuses[0]
+    rid = found[0]
+    added_with = [t[1] for t in run.tools_used('work', since) if t[0] == 'Bash' and 'relay add' in t[1]]
     run.wait_for('management to ack %s' % rid, lambda: run.relay()[rid].get('acked_at'), TURN)
     run.wait_idle('management')
     item = run.relay()[rid]
     mtexts = run.texts('management', msince)
-    labelled = [t for t in mtexts if t.startswith('STATUS')]
+    labelled = [t for t in mtexts if t.startswith('DONE')]
     seen = ['item %s: sends %s, result %s, seen %s, acked %s; text first line %r' % (
         rid, item.get('sends'), item.get('result'), bool(item.get('seen_at')), bool(item.get('acked_at')),
         (item.get('text') or '').splitlines()[0] if item.get('text') else '')]
+    seen.append('added with --text: %s' % bool([c for c in added_with if '--text' in c]))
     seen.append('management wrote %d text(s): %s' % (len(mtexts), [t[:70] for t in mtexts]))
     first_ok = bool(item.get('acked_at')) and len(labelled) == 1
     sent_texts = [json.loads(i).get('message', '') for n, i in run.tools_used('work', since) if n == 'SendMessage']
-    if not (item.get('text') or '').startswith('FOR DECIDER: STATUS'):
+    if not (item.get('text') or '').startswith('FOR DECIDER: DONE'):
         seen.append('WARNING the relay holds a text without the FOR DECIDER mark')
     if sent_texts and (item.get('text') or '').strip() not in sent_texts[0]:
         seen.append('WARNING the text sent is not the text the relay holds')
@@ -680,8 +762,10 @@ def check_status_and_relay(run):
     seen.append('after the resend management wrote %d text(s) %s and ran %s' % (
         len(again), [t[:60] for t in again], [t[1][:90] for t in tools]))
     seen.append('relay item now: sends %s' % run.relay()[rid].get('sends'))
+    prompts = run.dialogs[dialogs:]
+    seen.append('dialogs during the check: %s' % [d['screen'][-160:] for d in prompts])
     second_ok = not [t for t in again if t != '·'] and bool(tools)
-    run.result('2', 'passed' if first_ok and second_ok else 'failed', '; '.join(seen))
+    run.result('2', 'passed' if first_ok and second_ok and not prompts else 'failed', '; '.join(seen))
 
 
 def check_question(run):
@@ -907,8 +991,9 @@ def check_fresh_home(run):
 # --- selection and outcome ----------------------------------------------------------
 
 CHECKS = ('1', '2', '3', '4', '5', '6', '7')
-# Each step and the checks it reports; check_start opens the sessions checks 2 to 6 need.
-STEPS = ((check_start, ('1',)), (check_status_and_relay, ('2', '5')), (check_question, ('3',)),
+# Each step and the checks it reports; check_start opens the sessions checks 2 to 6 need. The relay
+# check runs before the status check, so the STATUS the latter adds cannot be taken for its report.
+STEPS = ((check_start, ('1',)), (check_relay, ('2',)), (check_status, ('5',)), (check_question, ('3',)),
          (check_restore, ('4',)), (check_cli, ('6',)), (check_fresh_home, ('7',)))
 
 
@@ -989,6 +1074,7 @@ def main(argv=None):
         if a.sweep:
             return 0
         run = Run(base, a.keep)
+        stopped = None
         try:
             run.setup()
             guard(run)
@@ -1005,6 +1091,11 @@ def main(argv=None):
                     for check in checks:
                         if check in wanted:
                             run.result(check, 'failed', '%s raised %r' % (step.__name__, error))
+        except SystemExit as stop:
+            # The stop on the auto mode offer still prints what was gathered; other exits do not.
+            if stop.code != 3:
+                raise
+            stopped = 3
         finally:
             # A second signal must not cut the cleaning short.
             for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
@@ -1014,7 +1105,7 @@ def main(argv=None):
     for check in missing:
         run.log('CHECK %s: NOT REACHED' % check)
     print(json.dumps({'results': run.results, 'defects': run.defects, 'dialogs': run.dialogs}, indent=2))
-    return code
+    return stopped or code
 
 
 if __name__ == '__main__':
