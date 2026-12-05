@@ -182,14 +182,37 @@ never because a tab has its name; its tab is looked up by `tab_id`.
   not the record's own, a live role whose tab id was not recorded, or a live role
   whose tab is gone is refused; `squad start --repair` closes those tabs by id (or
   records the one tab of a live role), but refuses again while a live process
-  elsewhere holds the role. If zellij prints no id for a new tab, the launcher looks
+  elsewhere holds the role. It closes a tab it did not open only when every
+  terminal pane in it has an activity record and every record shows its
+  conversation ended; otherwise it names the tab and leaves it to you. If zellij prints no id for a new tab, the launcher looks
   it up by listing the tabs.
 - A Project Manager from 0.9.1 (a `squad start` meeting tab, or one started by hand
   in `conductor_tab`) is refused with "Type /exit in tab T, then run squad start
   again". Once its process has ended (pid and start time), the next run closes the
   leftover tab and resumes that conversation as the work (or single) role. When no
   process can be tied to it (a 0.9.1 meeting, or a tab whose hooks recorded no
-  harness process), the refusal adds that only `squad start --repair` closes it.
+  harness process), the refusal adds that only `squad start --repair` closes it,
+  and `--repair` does so only when the tab's activity records prove it ended. The
+  leftover tab is not closed while its shell runs another program, nor, without
+  `--repair`, when that shell is not known.
+- A conversation that `squad start` did not start (one started by hand, with no
+  role record) in a role's tab, `conductor_tab` or `management_tab`, is found by its
+  activity record: any record in the tab's panes that has not provably ended (no
+  SessionEnd, and its process not proven gone) and is not a live role's own
+  counts, whether or not its process is known. A live role's own conversation is
+  its session id, or a process that is the role's process or a child of it, so a
+  new session id inside the same process (after /clear) stays the role's. With
+  `pm_sessions: two`, an open conversation of this project with no role in a tab
+  of any other name counts too. `squad start` then opens nothing and names every
+  such tab in one message: type /exit in each and run `squad start` again; the
+  conversation from the work (or single) tab carries on as that role, resumed (the
+  adoption follows the conversation found), and the management session starts new.
+  It never closes or types into such a conversation, `--repair` included. See
+  [moving from one conversation to two](../guides/migration.md#move-from-one-conversation-to-two).
+- The unsaved-work warning at a turn's end goes to the work (or single) session
+  only. The management session the record names never gets it; when its record
+  cannot be read, the session's role variable decides, so a work or single
+  session never loses the warning.
 - With `pm_sessions: two` the work tab opens first and the management tab last, so
   you land on management. In a folder Claude Code does not trust yet, the work tab
   waits up to 30 minutes for the management session to start (you answer the trust

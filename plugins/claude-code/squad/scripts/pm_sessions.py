@@ -12,6 +12,7 @@ names runs, whatever its tab is called. See docs/reference/configuration.md.
     pm_sessions.py _run ROLE LAUNCH_ID [--dir DIR]   (the tab's command; execs claude)
     pm_sessions.py _hook                             (SessionStart; stdin is the hook input)
     pm_sessions.py _prompt | _stop | _end            (UserPromptSubmit, Stop, SessionEnd)
+    pm_sessions.py _dirty                            (Stop: warn or quiet for the unsaved-work warning)
 """
 import argparse
 import calendar
@@ -477,9 +478,161 @@ def decide(record, tab, tabs, resurrected=False):
     return 'ambiguous', 'tab %s is not the one this role recorded, so it may be another conversation' % tab, named
 
 
+GUIDE = ("Before you type /exit, read 'Before you type /exit' in docs/guides/migration.md: background agents "
+         "and wake-ups end with the conversation.")
+
+
 def exit_hint(tab, proven=True):
     hint = 'A Project Manager from an earlier version runs in tab %s. Type /exit in tab %s, then run squad start again.' % (tab, tab)
-    return hint if proven else hint + ' If it has already ended, run squad start --repair.'
+    if not proven:
+        hint += (' If it has already ended, close tab %s yourself or run squad start --repair, which closes it '
+                 'only when its activity records show it ended.' % tab)
+    return hint + ' ' + GUIDE
+
+
+def not_closed(tab, why):
+    """The refusal to close a tab squad start cannot prove is free: it names the tab."""
+    return ('squad start did not close tab %s: %s, and it never closes a conversation it did not start. Type /exit '
+            'there if a conversation runs, or close tab %s yourself, then run squad start again.' % (tab, why, tab))
+
+
+# --- activity records: whose conversation a pane holds ----------------------------
+
+
+def activity(config, session):
+    """Every readable activity record the hooks wrote for this zellij session."""
+    out = []
+    for path in wake.sessions_dir(config).glob('*.json'):
+        record = wake.read_json(path)
+        if isinstance(record, dict) and record.get('zellij_session') == session:
+            out.append(record)
+    return out
+
+
+def ended(found):
+    """Proven ended: its SessionEnd ran, or the process it names, by pid and start time, is gone."""
+    if found.get('ended_at'):
+        return True
+    pid, when = found.get('harness_pid'), found.get('harness_started')
+    return bool(pid and when) and not wake.process_alive(pid, when)
+
+
+def parent(pid):
+    try:
+        stat = Path('/proc/%d/stat' % int(pid)).read_text()
+        return int(stat[stat.rfind(')') + 2:].split()[1])
+    except (OSError, ValueError, TypeError, IndexError):
+        return None
+
+
+def descends(pid, ancestor):
+    """pid is ancestor or a process below it."""
+    for _ in range(32):
+        if not pid or pid <= 1:
+            return False
+        if pid == ancestor:
+            return True
+        pid = parent(pid)
+    return False
+
+
+def ours(found, lives):
+    """A conversation of a live role: its session id, or its process is the role's process or a child
+    of it (a session id changes inside the same process, with /clear say)."""
+    for record in lives:
+        if found.get('session_id') and found.get('session_id') == record.get('session_id'):
+            return True
+        pid = found.get('harness_pid')
+        if (pid and wake.process_alive(pid, found.get('harness_started'))
+                and descends(int(pid), int(record['pid']))):
+            return True
+    return False
+
+
+def tab_panes(tabs, panes, tab_ids):
+    return {key.split('_', 1)[1] for key, t in panes.items() if t in tab_ids and key.startswith('terminal_')}
+
+
+def in_panes(records, ids):
+    return [r for r in records if str(r.get('zellij_pane')) in ids]
+
+
+def stranger(config, session, tabs, panes, role, records, lives):
+    """The newest activity record in this role's tab that is not proven ended and is not a live role's
+    own: a conversation squad start did not start, whether or not its process is known. Or None."""
+    tab = tab_for(config, role)
+    ids = tab_panes(tabs, panes, {t for t, n in tabs.items() if n == tab})
+    open_ = [r for r in in_panes(records, ids) if not ended(r) and not ours(r, lives)]
+    return max(open_, key=lambda r: (r.get('started_at') or r.get('created_at') or 0, r.get('updated_at') or 0),
+               default=None)
+
+
+def inside(path, project):
+    try:
+        Path(path).resolve().relative_to(project)
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def elsewhere(config, tabs, panes, records, holders, lives):
+    """Tabs not named for a role that hold a conversation in this project squad start did not start:
+    no end, no role, its process alive or unknown, its pane still there, its session id no role
+    record holds. A Project Manager there would be a second one on the board."""
+    role_tabs = {tab_for(config, role) for role in ('work', 'management')}
+    project = project_of(config)
+    found = set()
+    for record in records:
+        tab_id = panes.get('terminal_%s' % record.get('zellij_pane'))
+        if (tab_id is None or tabs.get(tab_id) in role_tabs or record.get('role') or ended(record)
+                or record.get('session_id') in holders or ours(record, lives)
+                or (record.get('cwd') and not inside(record['cwd'], project))):
+            continue
+        found.add(tabs[tab_id])
+    return sorted(found)
+
+
+def provably_free(config, session, tabs, panes, tab_id, records):
+    """Refuses, naming the tab, unless every terminal pane in it has an activity record and every
+    record in it is proven ended: what --repair needs before it closes a tab it did not open."""
+    ids = tab_panes(tabs, panes, {tab_id})
+    held = in_panes(records, ids)
+    if any(not ended(r) for r in held):
+        raise ValueError(not_closed(tabs[tab_id], 'a conversation in it has not been proven ended'))
+    if not ids or {str(r.get('zellij_pane')) for r in held} != ids:
+        raise ValueError(not_closed(tabs[tab_id], 'no activity record proves that the conversation in it ended'))
+
+
+def shell_of(pid):
+    """The shell a conversation runs in, from its process: {'shell_pid', 'shell_started'}; shell_pid
+    None when the conversation is the pane's own command (nothing else can run there); {} when not known."""
+    up = parent(pid) if pid else None
+    if not up:
+        return {}
+    try:
+        comm = Path('/proc/%d/comm' % up).read_text().strip()
+    except OSError:
+        return {}
+    if comm.startswith('zellij'):
+        return {'shell_pid': None, 'shell_started': None}
+    when = pid_started(up)
+    return {'shell_pid': up, 'shell_started': when} if when else {}
+
+
+def shell_busy(adopt):
+    """The adopted conversation's shell is alive and runs another program now."""
+    pid = adopt.get('shell_pid')
+    if not pid or not wake.process_alive(pid, adopt.get('shell_started')):
+        return False
+    for stat in Path('/proc').glob('[0-9]*/stat'):
+        try:
+            text = stat.read_text()
+        except OSError:
+            continue
+        fields = text[text.rfind(')') + 2:].split()
+        if fields[1] == str(pid) and fields[0] not in ('Z', 'X'):
+            return True
+    return False
 
 
 def pid_started(pid):
@@ -504,14 +657,18 @@ def adopt_state(adopt):
     return 'running' if wake.process_alive(adopt['harness_pid'], adopt.get('harness_started')) else 'ended'
 
 
-def legacy(config, session, directory, record, tabs, panes, repair=False):
-    """The adoption to resume, or None; raises the /exit refusal while an old PM may still run.
+def legacy(config, session, directory, record, tabs, panes, records, repair=False):
+    """(the adoption to resume or None, tab ids to close once every role is decided); raises the /exit
+    refusal while an old PM may still run.
 
     An old PM is a 0.9.1 squad start meeting tab, or a session started by hand in
     conductor_tab: no role record, or a dead one while the tab's own activity
     record shows a live harness. Only /exit, typed by the Decider, is safe: from
     outside nothing tells whether its turn is running. An adoption not tied to a
-    running process by pid and start time is closed only under --repair.
+    running process by pid and start time is closed only under --repair, and only
+    when the tab's activity records prove it ended. An ended adoption's tab is not
+    closed while another program runs in its shell, nor, without --repair, when
+    that shell is not known.
     """
     path = directory / 'adopt.json'
     try:
@@ -525,17 +682,20 @@ def legacy(config, session, directory, record, tabs, panes, repair=False):
         tab_id = adopt.get('tab_id')
         if tab_id is None and adopt.get('zellij_session') == session:
             tab_id = next((t for t, n in tabs.items() if n == adopt['tab']), None)
-        if tab_id in tabs:
-            close_tab(session, tabs, tab_id)
-        if adopt.get('meeting_record'):
-            with locked(Path(adopt['meeting_record']).parent):
-                old = read(adopt['meeting_record'], {}) or {}
-                if old and old.get('status') != 'completed':
-                    old.update(status='completed', reason='adopted as the work session')
-                    atomic(adopt['meeting_record'], old)
-        return adopt
+        if tab_id not in tabs:
+            return adopt, []
+        hand = adopt.get('source') != 'meeting'
+        if hand and shell_busy(adopt):
+            raise ValueError(not_closed(tabs[tab_id], 'its conversation has ended, but another program runs there now'))
+        if state == 'unknown' or (hand and 'shell_pid' not in adopt):
+            if not repair:
+                raise ValueError(not_closed(tabs[tab_id], 'its conversation has ended, but what runs there now '
+                                            'cannot be told') + ' squad start --repair closes it when its activity '
+                                 'records show it ended.')
+            provably_free(config, session, tabs, panes, tab_id, records)
+        return adopt, [tab_id]
     if record is not None and not isinstance(record, dict):
-        return None
+        return None, []
     old_path = meeting.namespace(config, 'claude-code') / 'pm.json'
     old = (read(old_path, {}) or {}) if record is None else {}
     if old.get('status') in ('launching', 'running') and old.get('tab'):
@@ -553,16 +713,64 @@ def legacy(config, session, directory, record, tabs, panes, repair=False):
     tab = wake.conductor_tab(config)
     tab_id = next((t for t, n in sorted(tabs.items()) if n == tab), None)
     if tab_id is None:
-        return None
-    ids = [key.split('_', 1)[1] for key, t in panes.items() if t == tab_id and key.startswith('terminal_')]
-    found, _why = wake.select_record(config, session, ids)
-    if record is not None and (live(record) or not found):
-        return None  # our own role's tab, or a crashed one: reconcile handles it
-    found = found or {}
-    atomic(path, {'source': 'tab', 'tab': tab, 'tab_id': tab_id, 'zellij_session': session,
-                  'session_id': found.get('session_id'), 'harness_pid': found.get('harness_pid'),
-                  'harness_started': found.get('harness_started'), 'at': time.time()})
-    raise ValueError(exit_hint(tab, bool(found.get('harness_pid'))))
+        return None, []
+    if record is not None:
+        return None, []  # our own role's tab, or a crashed one: reconcile handles it
+    held = in_panes(records, tab_panes(tabs, panes, {tab_id}))
+    # Every record here has ended (stranger refused any other): the newest is the one to resume.
+    found = max(held, key=lambda r: (r.get('started_at') or r.get('created_at') or 0), default={})
+    remember(path, tab, tab_id, session, found)
+    raise ValueError(exit_hint(tab, False))
+
+
+def remember(path, tab, tab_id, session, found):
+    """The adoption of a conversation in conductor_tab: once it has ended, squad start resumes it.
+    Its shell is kept too, so its tab is not closed while another program runs there."""
+    atomic(path, dict({'source': 'tab', 'tab': tab, 'tab_id': tab_id, 'zellij_session': session,
+                       'session_id': found.get('session_id'), 'harness_pid': found.get('harness_pid'),
+                       'harness_started': found.get('harness_started'), 'at': time.time()},
+                      **(shell_of(found['harness_pid']) if wake.process_alive(found.get('harness_pid'),
+                                                                               found.get('harness_started')) else {})))
+
+
+def adopt_found(path, tab, tab_id, session, hit):
+    """Adopt the conversation found, unless the adoption already names it or is a 0.9.1 meeting tab
+    that has not ended: the switch-over resumes the conversation that holds the recent context."""
+    try:
+        old = read(path)
+    except ValueError:
+        old = None
+    if isinstance(old, dict) and (old.get('session_id') == hit.get('session_id') or
+                                  (old.get('source') == 'meeting' and adopt_state(old) != 'ended')):
+        return
+    remember(path, tab, tab_id, session, hit)
+
+
+def strangers_hint(found, others=()):
+    """One plain refusal for conversations squad start did not start: found is [(role, tab)] for the
+    role tabs, others the tabs of another name."""
+    if found:
+        where = ' and '.join('tab %s' % tab for _, tab in found)
+        text = ('squad start found a Project Manager conversation that it did not start in %s, so it opened nothing: '
+                'it never closes or types into a conversation it did not start. Type /exit in %s, then run squad '
+                'start again to switch over' % (where, ' and in '.join('tab %s' % tab for _, tab in found)))
+        carried = [(role, tab) for role, tab in found if role != 'management']
+        if carried:
+            role, tab = carried[0]
+            text += '; the conversation in tab %s carries on as the %s session' % (
+                tab, 'work' if role == 'work' else 'Project Manager')
+        board = [tab for role, tab in found if role == 'management']
+        if board:
+            text += ('; the management session starts new. If tab %s stays open after /exit, close it or run '
+                     'squad start --repair' % board[0])
+        text += '.'
+    if others:
+        where = ' and '.join('tab %s' % tab for tab in others)
+        text = (text + ' It also found' if found else 'squad start found') + (
+            ' a conversation in this project that it did not start in %s%s: a Project Manager opened beside it '
+            'would make two conversations working one board. Type /exit in %s, then run squad start again.'
+            % (where, '' if found else ', so it opened nothing', where))
+    return text + ' ' + GUIDE + ' To keep working as you are, leave them and do not run squad start.'
 
 
 def release_hold(config):
@@ -642,24 +850,50 @@ def start(config, role='both', topic='delivery', background=False, repair=False,
         # A session this run created holds zellij's default shell tab: it goes once ours are open,
         # but only while it is provably that empty shell (see bare_shell).
         empty = bare_shell(session, config, directory) if brought == 'created' else None
+        # A conversation squad start did not start is never closed or typed into: name every one, then stop.
+        # Any activity record in a role's tab that has not provably ended counts, its process known or not.
+        records = activity(config, session)
+        loaded = {role: load(directory, role) for role in ROLES}
+        lives = [r for r in loaded.values() if live(r)]
+        found = []
+        for name in roles:
+            hit = stranger(config, session, tabs, panes, name, records, lives)
+            if hit:
+                found.append((name, tab_for(config, name)))
+                if name != 'management':
+                    adopt_found(directory / 'adopt.json', tab_for(config, name),
+                                panes.get('terminal_%s' % hit.get('zellij_pane')), session, hit)
+        holders = {r.get('session_id') for r in loaded.values() if isinstance(r, dict) and r.get('session_id')}
+        others = elsewhere(config, tabs, panes, records, holders, lives) if mode(config) == 'two' else []
+        if found or others:
+            raise ValueError(strangers_hint(found, others))
         ours = set()
         decisions = {}
+        # Nothing closes until every role is decided: a refusal leaves every tab as it was.
+        view, closes, unreadable = dict(tabs), [], []
         for name in roles:
             record = load(directory, name)
-            adopt = (legacy(config, session, directory, record, tabs, panes, repair)
-                     if name in ('work', 'single') else None)
+            adopt, freed = (legacy(config, session, directory, record, view, panes, records, repair)
+                            if name in ('work', 'single') else (None, []))
+            for tab_id in freed:
+                view.pop(tab_id, None)
+            closes += freed
             tab = tab_for(config, name)
-            action, why, closable = decide(record, tab, tabs, brought == 'resurrected')
+            action, why, closable = decide(record, tab, view, brought == 'resurrected')
             if action == 'ambiguous':
                 if not repair or closable is None:
                     raise ValueError('The %s session is ambiguous: %s. %s' % (name, why, '' if closable is None else REPAIR))
+                # --repair closes a tab it did not open only when its records prove it ended.
                 for tab_id in closable:
-                    close_tab(session, tabs, tab_id)
+                    provably_free(config, session, view, panes, tab_id, records)
+                for tab_id in closable:
+                    view.pop(tab_id, None)
+                closes += closable
                 if record == 'unreadable':
-                    os.replace(directory / (name + '.json'), directory / ('%s.unreadable-%d.json' % (name, time.time())))
+                    unreadable.append(name)
                     record = None
                 if live(record) and record.get('tab_id') is None:
-                    named = [t for t, n in tabs.items() if n == tab]
+                    named = [t for t, n in view.items() if n == tab]
                     if len(named) != 1:
                         raise ValueError('The %s session runs (process %s) but its tab cannot be told apart; '
                                          'end it first' % (name, record['pid']))
@@ -668,6 +902,17 @@ def start(config, role='both', topic='delivery', background=False, repair=False,
                 action = 'keep' if live(record) else 'open'
                 closable = []
             decisions[name] = (record, action, adopt, closable)
+        for tab_id in closes:
+            close_tab(session, tabs, tab_id)
+        for name in unreadable:
+            os.replace(directory / (name + '.json'), directory / ('%s.unreadable-%d.json' % (name, time.time())))
+        for _record, _action, adopt, _closable in decisions.values():
+            if adopt and adopt.get('meeting_record'):
+                with locked(Path(adopt['meeting_record']).parent):
+                    old = read(adopt['meeting_record'], {}) or {}
+                    if old and old.get('status') != 'completed':
+                        old.update(status='completed', reason='adopted as the work session')
+                        atomic(adopt['meeting_record'], old)
         for name in roles:
             record, action, adopt, closable = decisions[name]
             if action == 'keep':
@@ -962,6 +1207,24 @@ def prompt_hook(raw):
                                               'additionalContext': '\n'.join(lines)}})
 
 
+def dirty_verdict(raw):
+    """Stop, the unsaved-work warning in a session whose variables say management: 'quiet' for the
+    management session the record names, 'warn' for any other session (one that inherited the
+    variables, say). A record that cannot be read leaves the variables to decide: 'quiet'."""
+    launch = os.environ.get('SQUAD_PM_LAUNCH')
+    if os.environ.get('SQUAD_PM_ROLE') != 'management' or not launch:
+        return 'warn'
+    try:
+        payload = json.loads(raw or '{}')
+        record = load(pm_dir(hook_config()), 'management')
+    except (OSError, ValueError):
+        return 'quiet'
+    if not isinstance(record, dict):
+        return 'quiet'
+    sid = payload.get('session_id') if isinstance(payload, dict) else None
+    return 'quiet' if record.get('launch_id') == launch and record.get('session_id') == sid else 'warn'
+
+
 def setting(config, key, default):
     # board_status_time and board_quiet_days (0.9.x) are read for one release.
     return str(config.get(key) or config.get('board_' + key) or default).strip()
@@ -1148,6 +1411,7 @@ def status(config):
 def main(args=None):
     args = sys.argv[1:] if args is None else args
     hooks = {'_hook': hook, '_prompt': prompt_hook, '_stop': stop_hook, '_end': lambda raw: session_end(),
+             '_dirty': dirty_verdict,
              '_retired': lambda raw: retired_notice(hook_config())}
     if args[:1] and args[0] in hooks:
         try:

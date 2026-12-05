@@ -382,6 +382,46 @@ class WorkClock(Hooks):
             self.assertIn('squad relay seen ID', (self.directory() / (role + '.md')).read_text())
 
 
+class UnsavedWork(Hooks):
+    """The unsaved-work warning goes to the work session only; one session behaves as before."""
+
+    def setUp(self):
+        super().setUp()
+        subprocess.run(['git', 'init', '-q', str(self.project)], check=True)
+        (self.project / 'notes.txt').write_text('unsaved\n')
+
+    def warning(self, role=None, sid=None, launch=None):
+        payload = {'session_id': sid or (self.ids(role)[1] if role in ('management', 'work') else 'x'),
+                   'hook_event_name': 'Stop'}
+        out = self.run_script(['bash', str(HOOKS / 'stop-dirty-tree.sh')], payload, self.env(role, launch))
+        return json.loads(out).get('systemMessage', '') if out.strip() else ''
+
+    def test_management_session_is_never_warned(self):
+        self.assertEqual(self.warning('management'), '')
+
+    def test_work_session_is_warned(self):
+        self.assertIn('path(s) are unsaved on', self.warning('work'))
+
+    def test_single_session_and_an_ordinary_one_are_warned_as_before(self):
+        self.write_settings()
+        self.put_record('single', launch_id='one-launch', session_id='88888888-8888-4888-8888-888888888888')
+        self.assertIn('path(s) are unsaved on',
+                      self.warning('single', sid='88888888-8888-4888-8888-888888888888', launch='one-launch'))
+        self.assertIn('path(s) are unsaved on', self.warning())
+
+    def test_another_launch_with_the_management_variables_is_warned(self):
+        # A session that inherited the variables is not the management session the record names.
+        self.assertIn('path(s) are unsaved on', self.warning('management', launch='another-launch'))
+        self.assertIn('path(s) are unsaved on',
+                      self.warning('management', sid='55555555-5555-4555-8555-555555555555'))
+
+    def test_unreadable_record_fails_open(self):
+        (self.directory() / 'management.json').write_text('{not json')
+        (self.directory() / 'work.json').write_text('{not json')
+        self.assertEqual(self.warning('management', sid='x', launch='l'), '')
+        self.assertIn('path(s) are unsaved on', self.warning('work', sid='x', launch='l'))
+
+
 class ManagementPrompt(Hooks):
     def test_management_prompt_shows_unacked(self):
         self.assertEqual(self.prompt(FRI_12), '')

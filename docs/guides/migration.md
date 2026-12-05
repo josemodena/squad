@@ -80,3 +80,48 @@ and the session start and `squad doctor` each say once which keys are ignored.
    sooner if you do not need it.
 
 Rollback: reinstall 0.9.1 from its tag and put `board_chat: on` back.
+
+## Move from one conversation to two
+
+Claude Code only. You already talk to a Project Manager, perhaps started by hand
+in a tab, and want the two conversations: management, which you talk to, and work.
+
+1. Set `pm_sessions: two` in `.claude/squad.local.md`. When that file is tracked
+   in git, this edit is unsaved work on main: save it the way the project saves
+   any change, on a branch with a pull request (`gitw.sh start`, then
+   `gitw.sh save` and `gitw.sh submit`), or keep the file out of git with
+   `.gitignore` if it holds per-machine values only.
+2. Let the running Project Manager finish its turn and reconcile its workers.
+
+   **Before you type /exit**, know what ends with the conversation:
+   - Background agents and background shell tasks started in it end with it.
+     Wait until none is running, or accept that their work stops part way, and
+     check their worktrees afterwards.
+   - Wake-ups, loops and scheduled tasks created inside the conversation belong
+     to it alone. They do not come back with the resumed history: create them
+     again in the work session. The conductor's own wake-ups are not affected.
+   - Relay items and the board are files and carry over. Anything the
+     conversation was told but has not written down does not.
+   - Do it at a quiet point between pieces, with no turn running and nothing in
+     flight, not in the middle of a busy sprint.
+3. Run `squad start`. If it finds a conversation it did not start, it opens
+   nothing and names its tab. It never closes or types into it. It looks in the
+   work tab (`conductor_tab`, default `lead`), the management tab
+   (`management_tab`, default `board`) and, with two sessions, any other tab
+   where a conversation of this project runs: a Project Manager opened beside
+   one would make two conversations working one board.
+4. Choose:
+   - Switch over: type `/exit` in each named tab, then run `squad start` again.
+     The conversation from the work tab carries on as the work session, resumed
+     with its history; this is how an existing conversation is adopted. The
+     management session starts new, with its role text. If the management tab
+     stays open after `/exit`, close it or run `squad start --repair`.
+   - Keep working as you are: leave the tabs and do not run `squad start`.
+
+Squad finds such a conversation by the activity record its hooks wrote, and counts
+every record that has not provably ended, whether or not its process is known.
+`--repair` closes a tab it did not open only when every record in it shows the
+conversation ended; a tab with no record at all (hooks older than 0.8.0, say), or
+whose shell now runs another program, it names and leaves for you to close. A
+running conversation cannot become a role in place, because it was started
+without the role's settings, permissions and role text; hence `/exit` and a resume.

@@ -186,7 +186,8 @@ def stop(config, force=False):
             tabs, _panes = pm.layout(session)
         except (ValueError, KeyError, OSError):
             continue
-        if tabs.get(tab_id) == record.get('tab'):
+        # Only a live record's tab: a dead record's tab id may now name another conversation's tab.
+        if tabs.get(tab_id) == record.get('tab') and pm.live(record):
             pm.close_tab(session, tabs, tab_id)
             closed.append('%s (tab %s)' % (role, record['tab']))
             ending.append((role, record))
@@ -261,11 +262,9 @@ def hand_started(config, role, record):
         tabs, panes = pm.layout(session)
     except (ValueError, KeyError, OSError):
         return None
-    ids = [key.split('_', 1)[1] for key, tab_id in panes.items() if tabs.get(tab_id) == tab and key.startswith('terminal_')]
-    found, _why = wake.select_record(config, session, ids)
-    if found and not (pm.live(record) and found.get('session_id') == record.get('session_id')):
-        return tab, found.get('session_id')
-    return None
+    lives = [r for r in (pm.load(pm.pm_dir(config), name) for name in pm.ROLES) if pm.live(r)]
+    found = pm.stranger(config, session, tabs, panes, role, pm.activity(config, session), lives)
+    return (tab, found.get('session_id')) if found else None
 
 
 def remote_and_push(config):

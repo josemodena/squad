@@ -212,6 +212,15 @@ class Fixture(unittest.TestCase):
     def live(self):
         return {'pid': os.getpid(), 'pid_started': own_start()}
 
+    def ended_in(self, pane):
+        """An activity record proving the conversation in this pane ended (its SessionEnd ran)."""
+        sessions = self.base / 'scratch/conductor-sessions'
+        sessions.mkdir(parents=True, exist_ok=True)
+        sid = 'ended-%s' % pane
+        (sessions / (sid + '.json')).write_text(json.dumps({
+            'session_id': sid, 'zellij_session': 'claude', 'zellij_pane': str(pane), 'harness_pid': DEAD_PID,
+            'harness_started': '1', 'started_at': 1, 'ended_at': 2}))
+
     def trust(self, accepted=True):
         (self.home / '.claude.json').write_text(json.dumps(
             {'projects': {str(self.project): {'hasTrustDialogAccepted': accepted}}}))
@@ -783,6 +792,11 @@ class Reconcile(Fixture):
             self.start(background=True)
         self.assertEqual(self.actions('close-tab-by-id'), [])
         self.assertEqual(self.actions('new-tab'), [])
+        # No activity record proves tab 7's conversation ended: --repair leaves it too.
+        with self.assertRaisesRegex(ValueError, 'did not close tab lead'):
+            self.start(background=True, repair=True)
+        self.assertEqual(self.actions('close-tab-by-id'), [])
+        self.ended_in(107)
         result = self.start(background=True, repair=True)
         self.assertEqual([c[-1] for c in self.actions('close-tab-by-id')], ['7'])
         self.assertEqual(result['roles'][0]['role'], 'single')
@@ -830,6 +844,11 @@ class Reconcile(Fixture):
         self.put_record('management', tab_id=None)
         with self.assertRaisesRegex(ValueError, 'squad start --repair'):
             self.start(role='management')
+        with self.assertRaisesRegex(ValueError, 'did not close tab board'):
+            self.start(role='management', repair=True)
+        for tab in self.tabs():
+            if tab['name'] == 'board':
+                self.ended_in(tab['pane'])
         self.start(role='management', repair=True)
         self.assertTrue({'30', '31'} <= {c[-1] for c in self.actions('close-tab-by-id')})
         self.assertEqual(len([t for t in self.tabs() if t['name'] == 'board']), 1)
@@ -938,6 +957,62 @@ class Legacy(Fixture):
             self.start()
         self.assertEqual(self.actions('close-tab-by-id'), [])
 
+    def activity(self, pane, sid, **values):
+        sessions = self.base / 'scratch/conductor-sessions'
+        sessions.mkdir(parents=True, exist_ok=True)
+        record = {'session_id': sid, 'zellij_session': 'claude', 'zellij_pane': str(pane),
+                  'harness_pid': os.getpid(), 'harness_started': own_start(), 'started_at': 5}
+        record.update(values)
+        (sessions / (sid + '.json')).write_text(json.dumps(record))
+
+    def never_touched(self):
+        self.assertEqual(self.actions('close-tab-by-id'), [])
+        self.assertEqual(self.actions('new-tab'), [])
+        self.assertEqual([c for c in self.calls() if len(c) > 3 and c[3].startswith('write')], [])
+
+    def test_hand_started_management_is_never_closed_even_with_repair(self):
+        self.add_tab('board', 8)
+        self.activity(108, '99999999-9999-4999-8999-999999999999')
+        for repair in (False, True):
+            with self.assertRaisesRegex(ValueError, 'did not start.*Type /exit in tab board, then run squad start'):
+                self.start(repair=repair)
+        self.never_touched()
+
+    def test_both_hand_started_sessions_named_in_one_message_then_switched(self):
+        self.add_tab('lead', 7)
+        self.add_tab('board', 8)
+        self.activity(107, '44444444-4444-4444-8444-444444444444')
+        self.activity(108, '99999999-9999-4999-8999-999999999999')
+        with self.assertRaises(ValueError) as caught:
+            self.start()
+        said = str(caught.exception)
+        self.assertIn('Type /exit in tab lead and in tab board, then run squad start again', said)
+        self.assertIn('carries on as the work session', said)
+        self.never_touched()
+        # The owner types /exit in both and closes the two tabs: the work conversation is resumed.
+        for pane, sid in ((107, '44444444-4444-4444-8444-444444444444'), (108, '99999999-9999-4999-8999-999999999999')):
+            self.activity(pane, sid, harness_pid=DEAD_PID, ended_at=9)
+        state = self.zstate()
+        state['sessions']['claude']['tabs'] = [t for t in self.tabs() if t['name'] not in ('lead', 'board')]
+        self.zstate(state)
+        adopt = pm.read(self.directory() / 'adopt.json')
+        self.assertEqual(adopt['session_id'], '44444444-4444-4444-8444-444444444444')
+        adopt['harness_pid'] = DEAD_PID
+        pm.atomic(self.directory() / 'adopt.json', adopt)
+        self.start()
+        work = self.record('work')
+        self.assertTrue(work['resume'])
+        self.assertEqual(work['session_id'], '44444444-4444-4444-8444-444444444444')
+        self.assertFalse(self.record('management')['resume'])
+
+    def test_hand_started_single_session_named_plainly(self):
+        self.write_settings()
+        self.add_tab('lead', 7)
+        self.activity(107, '44444444-4444-4444-8444-444444444444')
+        with self.assertRaisesRegex(ValueError, 'did not start.*carries on as the Project Manager session'):
+            self.start(repair=True)
+        self.never_touched()
+
     def test_hand_started_pm_over_a_dead_record_is_not_closed(self):
         self.add_tab('lead', 7)
         self.put_record('work', tab_id=7, session_id='22222222-2222-4222-8222-222222222222')
@@ -959,6 +1034,13 @@ class Legacy(Fixture):
                 self.start(background=True)
         self.assertEqual(self.actions('close-tab-by-id'), [])
         self.assertEqual(self.actions('new-tab'), [])
+        # No activity record proves the tab's conversation ended (hooks older than 0.8.0, say):
+        # --repair does not close it either, and names it.
+        with self.assertRaisesRegex(ValueError, 'did not close tab lead.*close tab lead yourself'):
+            self.start(background=True, repair=True)
+        self.never_touched()
+        # Once a record in it is proven ended, --repair closes it.
+        self.activity(107, '44444444-4444-4444-8444-444444444444', harness_pid=DEAD_PID, ended_at=9)
         self.start(background=True, repair=True)
         self.assertEqual([c[-1] for c in self.actions('close-tab-by-id')], ['7'])
         self.assertFalse((self.directory() / 'adopt.json').exists())
@@ -976,13 +1058,20 @@ class Legacy(Fixture):
         self.start()
         self.assertIn(['--session', 'claude', 'action', 'close-tab-by-id', '3'], self.calls())
 
-    def test_repair_clears_a_stuck_meeting_adoption(self):
+    def test_repair_never_closes_a_meeting_adoption_whose_process_runs(self):
         self.add_tab('squad-pm-old', 3)
-        self.meeting_record()
+        path = self.meeting_record()
         for _ in range(2):
             with self.assertRaisesRegex(ValueError, 'squad start --repair'):
                 self.start()
-        self.start(repair=True)
+        # Its runner still runs with the start time seen at adoption: nothing proves it ended.
+        with self.assertRaisesRegex(ValueError, 'did not close tab squad-pm-old'):
+            self.start(repair=True)
+        self.never_touched()
+        record = pm.read(path)
+        record['status'] = 'interrupted'   # what the runner writes once Claude Code exits
+        pm.atomic(path, record)
+        self.start()
         self.assertIn(['--session', 'claude', 'action', 'close-tab-by-id', '3'], self.calls())
         self.assertEqual(self.record('work')['session_id'], '33333333-3333-4333-8333-333333333333')
         self.assertFalse((self.directory() / 'adopt.json').exists())
@@ -1004,6 +1093,242 @@ class Legacy(Fixture):
         self.assertEqual(pm.read(path)['status'], 'completed')
         self.assertEqual(pm.read(path)['reason'], 'adopted as the work session')
         self.assertFalse((self.directory() / 'adopt.json').exists())
+
+
+# A stand-in for the shell of a tab: it runs a stand-in for Claude Code, prints its pid, and
+# once that ends sits idle (SHELL_IDLE) or starts another program (SHELL_BUSY).
+SHELL_IDLE = ('import subprocess, sys, time\nc = subprocess.Popen(["sleep", "300"])\nprint(c.pid, flush=True)\n'
+              'c.wait()\ntime.sleep(300)\n')
+SHELL_BUSY = SHELL_IDLE.replace('time.sleep(300)', 'd = subprocess.Popen(["sleep", "300"])\ntime.sleep(300)')
+
+
+class FailClosed(Fixture):
+    """Squad never closes, restarts or types into a conversation it did not start, and never
+    ends up with two work conversations on one board; when unsure it refuses and names the tab."""
+
+    activity, never_touched, meeting_record = Legacy.activity, Legacy.never_touched, Legacy.meeting_record
+
+    def shell(self, code=SHELL_IDLE):
+        """(shell pid, harness pid, harness start time)."""
+        proc = subprocess.Popen([sys.executable, '-c', code], stdout=subprocess.PIPE, text=True)
+        harness = int(proc.stdout.readline())
+        self.addCleanup(lambda: [subprocess.run(['kill', str(harness)], capture_output=True), proc.kill(), proc.wait()])
+        return proc.pid, harness, pm.pid_started(harness)
+
+    def exit_harness(self, harness):
+        """/exit: the stand-in for Claude Code ends and its shell reaps it."""
+        os.kill(harness, 9)   # SIGKILL: an earlier test may leave SIGTERM ignored, which children inherit
+        deadline = time.monotonic() + 10
+        while Path('/proc/%d' % harness).exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(Path('/proc/%d' % harness).exists(), 'the stand-in conversation did not end')
+
+    # --- 1. closing fails closed ---------------------------------------------------------
+
+    def test_repair_never_closes_a_management_tab_whose_record_names_no_process(self):
+        # Claude Code run under another process name (node): its hooks found no harness process.
+        self.add_tab('board', 8)
+        self.activity(108, '99999999-9999-4999-8999-999999999999', harness_pid=None, harness_started=None)
+        for repair in (False, True):
+            with self.assertRaisesRegex(ValueError, 'did not start.*tab board'):
+                self.start(repair=repair)
+        self.never_touched()
+
+    def test_repair_never_closes_a_management_tab_with_no_activity_record(self):
+        # Hooks older than 0.8.0 wrote no record: nothing proves the tab's conversation ended.
+        self.add_tab('board', 8)
+        with self.assertRaisesRegex(ValueError, 'did not close tab board.*close tab board yourself'):
+            self.start(repair=True)
+        self.never_touched()
+
+    def test_repair_closes_a_management_tab_once_every_record_in_it_has_ended(self):
+        self.add_tab('board', 8)
+        self.activity(108, '99999999-9999-4999-8999-999999999999', ended_at=9)
+        self.activity(108, '88888888-8888-4888-8888-888888888888', harness_pid=DEAD_PID, started_at=1)
+        self.start(repair=True)
+        self.assertEqual([c[-1] for c in self.actions('close-tab-by-id')], ['8'])
+
+    def test_an_older_open_record_in_the_tab_still_counts(self):
+        # Not only the newest record: any record in the tab's panes that has not ended.
+        self.add_tab('board', 8)
+        self.activity(108, '99999999-9999-4999-8999-999999999999', ended_at=9, started_at=50)
+        self.activity(108, '88888888-8888-4888-8888-888888888888', harness_pid=None, started_at=1)
+        with self.assertRaisesRegex(ValueError, 'did not start.*tab board'):
+            self.start(repair=True)
+        self.never_touched()
+
+    # --- 2. the switch-over resumes the right conversation --------------------------------
+
+    def test_a_stale_adoption_is_rewritten_for_the_conversation_found(self):
+        self.add_tab('lead', 7)
+        pm.atomic(self.directory() / 'adopt.json', {
+            'source': 'tab', 'tab': 'lead', 'tab_id': 7, 'zellij_session': 'claude', 'session_id': 'old-old',
+            'harness_pid': DEAD_PID, 'harness_started': '1', 'at': 1})
+        self.activity(107, '44444444-4444-4444-8444-444444444444')
+        with self.assertRaisesRegex(ValueError, 'did not start'):
+            self.start()
+        self.assertEqual(pm.read(self.directory() / 'adopt.json')['session_id'],
+                         '44444444-4444-4444-8444-444444444444')
+
+    def test_a_meeting_adoption_is_kept_only_while_it_has_not_ended(self):
+        self.add_tab('lead', 7)
+        path = self.meeting_record()
+        pm.atomic(self.directory() / 'adopt.json', {
+            'source': 'meeting', 'meeting_record': str(path), 'tab': 'squad-pm-old', 'tab_id': None,
+            'zellij_session': 'claude', 'session_id': '33333333-3333-4333-8333-333333333333',
+            'pid_started': own_start(), 'at': 1})
+        self.activity(107, '44444444-4444-4444-8444-444444444444')
+        with self.assertRaises(ValueError):
+            self.start()
+        self.assertEqual(pm.read(self.directory() / 'adopt.json')['source'], 'meeting')
+        record = pm.read(path)
+        record['status'] = 'interrupted'
+        pm.atomic(path, record)
+        with self.assertRaises(ValueError):
+            self.start()
+        adopt = pm.read(self.directory() / 'adopt.json')
+        self.assertEqual((adopt['source'], adopt['session_id']), ('tab', '44444444-4444-4444-8444-444444444444'))
+
+    # --- 3. a hand-started conversation in a tab of another name --------------------------
+
+    def test_a_conversation_in_a_tab_of_another_name_is_refused_and_named(self):
+        self.add_tab('notes', 9)
+        self.activity(109, '77777777-7777-4777-8777-777777777777', role=None)
+        for repair in (False, True):
+            with self.assertRaisesRegex(ValueError, 'tab notes'):
+                self.start(repair=repair)
+        self.never_touched()
+
+    def test_a_conversation_elsewhere_is_named_with_the_role_tabs_in_one_message(self):
+        self.add_tab('lead', 7)
+        self.add_tab('notes', 9)
+        self.activity(107, '44444444-4444-4444-8444-444444444444')
+        self.activity(109, '77777777-7777-4777-8777-777777777777', harness_pid=None, harness_started=None)
+        with self.assertRaises(ValueError) as caught:
+            self.start()
+        self.assertIn('tab lead', str(caught.exception))
+        self.assertIn('tab notes', str(caught.exception))
+        self.never_touched()
+
+    def test_records_that_are_not_such_a_conversation_are_not_refused(self):
+        self.add_tab('notes', 9)
+        self.add_tab('gone', 10)
+        sid = '22222222-2222-4222-8222-222222222222'
+        self.put_record('work', session_id=sid)
+        self.activity(109, '77777777-7777-4777-8777-777777777777', ended_at=9)             # it ended
+        self.activity(109, '66666666-6666-4666-8666-666666666666', harness_pid=DEAD_PID)   # its process is gone
+        self.activity(109, sid, started_at=1)                                               # a role record holds it
+        self.activity(109, '55555555-5555-4555-8555-555555555555', role='work')            # a role's own
+        self.activity(199, '12121212-1212-4212-8212-121212121212')                          # its pane is gone
+        self.activity(109, '13131313-1313-4313-8313-131313131313', cwd='/somewhere/else')  # another project
+        self.start()
+        self.assertEqual(sorted(t['name'] for t in self.tabs()), ['Tab #1', 'board', 'gone', 'lead', 'notes'])
+
+    def test_one_session_does_not_look_in_other_tabs(self):
+        self.write_settings()
+        self.add_tab('notes', 9)
+        self.activity(109, '77777777-7777-4777-8777-777777777777', role=None)
+        self.start()
+        self.assertEqual(self.record('single')['tab'], 'lead')
+
+    # --- 4. the refusal points to the guide's list --------------------------------------
+
+    def test_the_refusal_points_to_the_before_you_exit_list(self):
+        self.add_tab('lead', 7)
+        self.activity(107, '44444444-4444-4444-8444-444444444444')
+        with self.assertRaisesRegex(ValueError, 'Before you type /exit'):
+            self.start()
+        guide = (ROOT / 'docs/guides/migration.md').read_text()
+        self.assertIn('Before you type /exit', guide)
+
+    # --- 5. notes -----------------------------------------------------------------------
+
+    def test_own_live_work_session_is_ours_after_its_session_id_changes(self):
+        # /clear gives our own work session a new session id in the same process.
+        self.add_tab('lead', 7)
+        self.add_tab('board', 8)
+        self.put_record('work', tab_id=7, session_id='22222222-2222-4222-8222-222222222222', **self.live())
+        self.put_record('management', tab_id=8, session_id='11111111-1111-4111-8111-111111111111', **self.live())
+        self.activity(107, '55555555-5555-4555-8555-555555555555', started_at=50)
+        result = self.start()
+        self.assertEqual({r['role']: r['action'] for r in result['roles']}, {'work': 'kept', 'management': 'kept'})
+        self.assertFalse((self.directory() / 'adopt.json').exists())
+
+    def test_a_child_of_our_own_live_session_is_ours(self):
+        self.write_settings()
+        self.add_tab('lead', 7)
+        self.put_record('single', tab_id=7, session_id='22222222-2222-4222-8222-222222222222', **self.live())
+        child = subprocess.Popen(['sleep', '300'])
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        self.activity(107, '55555555-5555-4555-8555-555555555555', harness_pid=child.pid,
+                      harness_started=pm.pid_started(child.pid))
+        result = self.start()
+        self.assertEqual([r['action'] for r in result['roles']], ['kept'])
+
+    def test_a_process_that_is_not_ours_in_our_live_tab_is_refused(self):
+        self.write_settings()
+        self.add_tab('lead', 7)
+        self.put_record('single', tab_id=7, session_id='22222222-2222-4222-8222-222222222222', **self.live())
+        self.activity(107, '55555555-5555-4555-8555-555555555555', harness_pid=os.getppid(),
+                      harness_started=pm.pid_started(os.getppid()))
+        with self.assertRaisesRegex(ValueError, 'did not start.*tab lead'):
+            self.start()
+        self.never_touched()
+
+    def adopted(self, code):
+        """A hand-started work conversation in lead, refused once and then ended with /exit."""
+        self.add_tab('lead', 7)
+        shell, harness, when = self.shell(code)
+        sid = '44444444-4444-4444-8444-444444444444'
+        self.activity(107, sid, harness_pid=harness, harness_started=when)
+        with self.assertRaises(ValueError):
+            self.start(role='work')
+        self.assertEqual(pm.read(self.directory() / 'adopt.json')['shell_pid'], shell)
+        self.exit_harness(harness)
+        self.activity(107, sid, harness_pid=harness, harness_started=when, ended_at=9)
+        return sid
+
+    def test_an_ended_adoption_with_an_idle_shell_is_closed_and_resumed(self):
+        sid = self.adopted(SHELL_IDLE)
+        self.start(role='work')
+        self.assertEqual([c[-1] for c in self.actions('close-tab-by-id')], ['7'])
+        self.assertEqual(self.record('work')['session_id'], sid)
+
+    def test_an_ended_adoption_is_not_closed_while_something_else_runs_in_its_shell(self):
+        self.adopted(SHELL_BUSY)
+        deadline = time.monotonic() + 10
+        while not pm.shell_busy(pm.read(self.directory() / 'adopt.json')) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        for repair in (False, True):
+            with self.assertRaisesRegex(ValueError, 'did not close tab lead.*runs there'):
+                self.start(role='work', repair=repair)
+        self.never_touched()
+
+    def test_realistic_switch_over_with_the_shells_left_open(self):
+        self.add_tab('lead', 7)
+        self.add_tab('board', 8)
+        shell, harness, when = self.shell()
+        work_sid, board_sid = '44444444-4444-4444-8444-444444444444', '99999999-9999-4999-8999-999999999999'
+        self.activity(107, work_sid, harness_pid=harness, harness_started=when)
+        self.activity(108, board_sid)
+        with self.assertRaisesRegex(ValueError, 'tab lead and in tab board'):
+            self.start()
+        self.never_touched()
+        # /exit in both; both shells stay open.
+        self.exit_harness(harness)
+        self.activity(107, work_sid, harness_pid=harness, harness_started=when, ended_at=9)
+        self.activity(108, board_sid, ended_at=9)
+        # The management tab is not the one squad start recorded: refused before anything closes.
+        with self.assertRaisesRegex(ValueError, 'management session is ambiguous.*--repair'):
+            self.start()
+        self.never_touched()
+        self.start(repair=True)
+        self.assertEqual(sorted(c[-1] for c in self.actions('close-tab-by-id')), ['7', '8'])
+        work = self.record('work')
+        self.assertTrue(work['resume'])
+        self.assertEqual(work['session_id'], work_sid)
+        self.assertFalse(self.record('management')['resume'])
+        self.assertEqual(sorted(t['name'] for t in self.tabs()), ['Tab #1', 'board', 'lead'])
 
 
 class OneSession(Fixture):

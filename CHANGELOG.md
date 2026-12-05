@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+Claude Code, the switch to two conversations:
+
+- The unsaved-work warning at a turn's end goes to the work session only; the
+  management session, which never changes files, no longer gets it. With one
+  session nothing changes. A management record that cannot be read leaves the
+  session's role variable to decide.
+- `squad start` finds a live Project Manager conversation it did not start (one
+  started by hand) in the work or the management tab, names every such tab in one
+  message and opens nothing. It never closes or types into it, `--repair`
+  included; before, `--repair` closed a hand-started management tab. After /exit
+  the work tab's conversation carries on as the work session. The migration guide
+  has the steps for moving from one conversation to two.
+- Closing a tab fails closed. Any activity record in a role's tab that has not
+  provably ended and is not a live role's own counts as someone else's, its process
+  known or not (Claude Code run under another process name, say). `--repair`
+  closes a tab it did not open only when every pane in it has a record and every
+  record shows its conversation ended; a tab with no record (hooks older than
+  0.8.0), or a 0.9.1 meeting whose process still runs, is named and left to you.
+  Nothing closes until every role is decided, so a refusal leaves every tab as it
+  was.
+- The switch-over resumes the right conversation: the adoption is rewritten
+  whenever it names another session than the one found, and a 0.9.1 meeting
+  adoption is kept only until it has ended.
+- With two sessions, an open conversation of this project in a tab of any other
+  name is refused and named too: a Project Manager beside it would make two
+  conversations working one board.
+- A role's own live session stays its own after its session id changes in the
+  same process (after /clear): its process, or a child of it, is the role's, so
+  `pm_sessions: one` keeps its own live session as before.
+- An adopted tab whose conversation has ended is not closed while its shell runs
+  another program. `squad stop` closes only a live record's tab, never one a dead
+  record names.
+- The migration guide's step 2 lists what ends with /exit (background agents and
+  shell tasks, wake-ups, loops and scheduled tasks made inside the conversation)
+  and what carries over (relay items, the board); every `squad start` refusal
+  points to it.
+- No Squad command writes the settings file; the init skill, which does, now
+  tells the person in one line that it changed and how to save it.
+
 Claude Code, a usage reading without a script of your own:
 
 - `scripts/usage-statusline`, a status line command, writes the usage file
