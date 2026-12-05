@@ -49,7 +49,9 @@ class Selection(unittest.TestCase):
         names = lambda wanted: [s.__name__ for s in self.d.steps_for(wanted)]  # noqa: E731
         # Start opens the sessions every later check needs; check 7 needs none of them.
         self.assertEqual(names({'3'}), ['check_start', 'check_question'])
-        self.assertEqual(names({'5'}), ['check_start', 'check_status_and_relay'])
+        self.assertEqual(names({'5'}), ['check_start', 'check_status'])
+        # The relay check sends a report of its own: it needs no STATUS, so no working day.
+        self.assertEqual(names({'2'}), ['check_start', 'check_relay'])
         self.assertEqual(names({'7'}), ['check_fresh_home'])
         self.assertEqual(names({'1'}), ['check_start'])
 
@@ -234,6 +236,17 @@ class AutoModeOffer(unittest.TestCase):
             self.assertEqual(raised.exception.code, 3)
             self.assertIn('auto mode', ' '.join(run.log_lines))
             self.assertIn('No, keep', ' '.join(run.log_lines))
+
+    def test_a_named_session_at_rest_reads_idle(self):
+        # Claude Code draws a session's -n name in the input box's top rule.
+        idle = ('✻ Baked for 28s · done 5:14 PM\n' + '─' * 20 + ' e2e-abcdef-board ─\n❯ \n' + '─' * 40 +
+                '\n  ⎇ main  Model  Weekly\n  ⏸ manual mode on\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self.d.Run(Path(tmp) / 'e2e', keep=False)
+            with patch.object(run, 'pane_of', return_value=7), patch.object(run, 'dump', return_value=idle), \
+                    patch.object(run, 'transcript', return_value=None), \
+                    patch.object(run, 'record', return_value={'name': 'e2e-abcdef-board'}):
+                self.assertTrue(run.wait_idle('management', timeout=5))
 
     def test_nothing_is_typed_into_a_dialog(self):
         with tempfile.TemporaryDirectory() as tmp:

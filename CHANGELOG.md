@@ -15,7 +15,9 @@ Claude Code, the two conversations proved with real zellij and Claude Code
   before. The user's settings are not changed. The end-to-end run refuses to
   launch when a session would not name its mode, never answers that offer
   (it stops and says what to press in a session of your own), and never types
-  into a screen that shows a dialog.
+  into a screen that shows a dialog. It now reads idle a session at rest whose
+  input box carries its `-n` name, and the relay check sends a DONE report of
+  its own with `relay add --text`, so it no longer needs a working day's STATUS.
 - The conductor could not wake a session started with `-n NAME`, which both
   launched roles are: Claude Code draws the name in the input box's top rule,
   and the screen reader took that for no input box. A labelled top rule now

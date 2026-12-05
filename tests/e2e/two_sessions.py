@@ -21,11 +21,13 @@ the code here, not an installed copy.
 
 Checks (each passed, failed or not reached, with what was seen):
   1 start      squad start opens work then management; both listed by name; roles; records
-  2 relay      a FOR DECIDER report reaches management once; the same id again writes nothing
+  2 relay      a FOR DECIDER report added with relay add --text reaches management once, with
+               no permission prompt; the same id again writes nothing
   3 question   management asks work a question it cannot answer and comes back
   4 restore    tab closed: one tick reopens management, no turn; kill-session: one tick
                brings both back, resumed, and the conductor can wake the work session
-  5 status     the daily STATUS ask fires once after status_time, not twice
+  5 status     the daily STATUS ask fires once after status_time, not twice (working days only:
+               on another day it is not reached)
   6 cli        squad stop, squad status, squad doctor
   7 fresh-home a first run from a plain shell under a fresh HOME, no credentials copied
 
@@ -215,7 +217,7 @@ class Run:
     def type(self, role, text):
         pane = self.pane_of(role)
         self.wait_idle(role, quiet=3)
-        state, detail, _ = wake.read_screen(self.dump(pane))
+        state, detail, _ = wake.read_screen(self.dump(pane), self.name_of(role))
         if state == 'dialog':
             # Text pasted into a dialog could answer it: the check fails instead.
             self.log('not typed into %s, a dialog is open: %s' % (role, detail))
@@ -233,6 +235,10 @@ class Run:
             return json.loads((self.state / 'runtime/pm' / (role + '.json')).read_text())
         except (OSError, ValueError):
             return None
+
+    def name_of(self, role):
+        """The session's -n name, which Claude Code draws in the input box's top rule."""
+        return (self.record(role) or {}).get('name')
 
     def pane_of(self, role):
         rec = self.record(role)
@@ -339,14 +345,14 @@ class Run:
             if pane is None:
                 time.sleep(2)
                 continue
-            state, detail, _ = wake.read_screen(self.dump(pane))
+            state, detail, _ = wake.read_screen(self.dump(pane), self.name_of(role))
             path = self.transcript(role)
             still = path is None or time.time() - path.stat().st_mtime >= quiet
             if state == 'idle' and still:
                 return True
             if state == 'dialog' and answer and time.time() - last_dialog > 5:
                 time.sleep(2)
-                state, detail, _ = wake.read_screen(self.dump(pane))
+                state, detail, _ = wake.read_screen(self.dump(pane), self.name_of(role))
                 if state == 'dialog':
                     self.answer_dialog(role, pane, self.plain(pane))
                     last_dialog = time.time()
@@ -651,8 +657,11 @@ def check_start(run):
     return True
 
 
-def check_status_and_relay(run):
-    """5 and 2 together: the status ask makes the work session send STATUS through the relay."""
+def check_status(run):
+    """5: the status ask fires once after status_time, on a working day (the ask is weekday only)."""
+    if time.localtime().tm_wday > 4:
+        run.result('5', 'not reached', 'today is not a working day, and the STATUS ask fires on working days only')
+        return
     before = run.relay()
     today = time.strftime('%Y-%m-%d')
     pm = run.state / 'runtime/pm'
@@ -660,7 +669,6 @@ def check_status_and_relay(run):
         if stamp_file.exists():
             run.defect('%s existed before the status time passed' % stamp_file.name)
     run.set_setting('status_time', '00:00')
-    msince = time.time()
     since = run.type('work', 'Check: reply with the one word ok.')
     run.wait_idle('work')
     run.wait_idle('management')
@@ -677,22 +685,40 @@ def check_status_and_relay(run):
     run.result('5', 'passed' if ok5 else 'failed',
                'ask mark %s, sent stamp %s, ask shown %d time(s) on the first turn end and %d on the next, '
                'STATUS items added %s' % (asked, sent, asks, asks2, statuses))
-    if not statuses:
-        run.result('2', 'not reached', 'no STATUS item was added to the relay')
+
+
+def check_relay(run):
+    """2: a FOR DECIDER report, added with relay add --text, reaches management once and is acked; the
+    same id again writes nothing; no permission prompt shows on the way."""
+    before = run.relay()
+    dialogs = len(run.dialogs)
+    msince = time.time()
+    since = run.type('work', "Check: send the management session this report for the Decider, as your role text "
+                             "says: record it with squad relay add --to management --kind done --text='FOR DECIDER: "
+                             "DONE: the end-to-end relay check reached you.', then send that exact text with its ref "
+                             "line and record the send with squad relay sent. Do nothing else.")
+    run.wait_idle('work')
+    found = run.wait_for('a DONE item for management', lambda: [i for i, v in run.relay().items() if i not in before
+                         and v.get('to') == 'management' and v.get('kind') == 'done'], TURN)
+    if not found:
+        run.result('2', 'failed', 'no DONE item was added to the relay; work ran %s' % [
+            t[1][:120] for t in run.tools_used('work', since)])
         return
-    rid = statuses[0]
+    rid = found[0]
+    added_with = [t[1] for t in run.tools_used('work', since) if t[0] == 'Bash' and 'relay add' in t[1]]
     run.wait_for('management to ack %s' % rid, lambda: run.relay()[rid].get('acked_at'), TURN)
     run.wait_idle('management')
     item = run.relay()[rid]
     mtexts = run.texts('management', msince)
-    labelled = [t for t in mtexts if t.startswith('STATUS')]
+    labelled = [t for t in mtexts if t.startswith('DONE')]
     seen = ['item %s: sends %s, result %s, seen %s, acked %s; text first line %r' % (
         rid, item.get('sends'), item.get('result'), bool(item.get('seen_at')), bool(item.get('acked_at')),
         (item.get('text') or '').splitlines()[0] if item.get('text') else '')]
+    seen.append('added with --text: %s' % bool([c for c in added_with if '--text' in c]))
     seen.append('management wrote %d text(s): %s' % (len(mtexts), [t[:70] for t in mtexts]))
     first_ok = bool(item.get('acked_at')) and len(labelled) == 1
     sent_texts = [json.loads(i).get('message', '') for n, i in run.tools_used('work', since) if n == 'SendMessage']
-    if not (item.get('text') or '').startswith('FOR DECIDER: STATUS'):
+    if not (item.get('text') or '').startswith('FOR DECIDER: DONE'):
         seen.append('WARNING the relay holds a text without the FOR DECIDER mark')
     if sent_texts and (item.get('text') or '').strip() not in sent_texts[0]:
         seen.append('WARNING the text sent is not the text the relay holds')
@@ -711,8 +737,10 @@ def check_status_and_relay(run):
     seen.append('after the resend management wrote %d text(s) %s and ran %s' % (
         len(again), [t[:60] for t in again], [t[1][:90] for t in tools]))
     seen.append('relay item now: sends %s' % run.relay()[rid].get('sends'))
+    prompts = run.dialogs[dialogs:]
+    seen.append('dialogs during the check: %s' % [d['screen'][-160:] for d in prompts])
     second_ok = not [t for t in again if t != '·'] and bool(tools)
-    run.result('2', 'passed' if first_ok and second_ok else 'failed', '; '.join(seen))
+    run.result('2', 'passed' if first_ok and second_ok and not prompts else 'failed', '; '.join(seen))
 
 
 def check_question(run):
@@ -938,8 +966,9 @@ def check_fresh_home(run):
 # --- selection and outcome ----------------------------------------------------------
 
 CHECKS = ('1', '2', '3', '4', '5', '6', '7')
-# Each step and the checks it reports; check_start opens the sessions checks 2 to 6 need.
-STEPS = ((check_start, ('1',)), (check_status_and_relay, ('2', '5')), (check_question, ('3',)),
+# Each step and the checks it reports; check_start opens the sessions checks 2 to 6 need. The relay
+# check runs before the status check, so the STATUS the latter adds cannot be taken for its report.
+STEPS = ((check_start, ('1',)), (check_relay, ('2',)), (check_status, ('5',)), (check_question, ('3',)),
          (check_restore, ('4',)), (check_cli, ('6',)), (check_fresh_home, ('7',)))
 
 
