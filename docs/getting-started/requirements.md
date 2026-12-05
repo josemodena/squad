@@ -14,10 +14,10 @@ another platform does not establish support for the complete workflow.
 | Codex or Claude Code, authenticated | Model work, plugins, native subagents |
 | GitHub repository and Project v2 | Shared planning and tracking |
 | Writable durable local storage | Worktrees, job records, logs, checkpoints |
-| systemd user manager | Codex managed PM; optional unattended recovery |
+| systemd user manager | Codex managed PM; the optional conductor (waking and restoring sessions) |
 | Go 1.23+ | Build Codex's managed PM controller |
-| Zellij | Main PM tab for both harnesses; Claude terminal recovery |
-| Claude usage collector | Fresh quota data for Claude capacity-aware dispatch |
+| Zellij 0.44+ | The Project Manager's tabs on both harnesses (two conversations on Claude Code); the Claude conductor |
+| Claude usage reading | Claude Code: a usage file Squad does not create; without it no piece is ready to start |
 
 GitHub CLI 2.46.0 is the supported minimum, including paginated REST operations.
 `doctor` checks its version; board access still needs a live permission check.
@@ -27,7 +27,8 @@ for CLI and manifest checks; they are not established minimum versions. Harness
 interfaces can change. Verify a complete delivery cycle after a harness upgrade.
 
 The current Claude defaults need Claude Code **2.1.280 or later** for Opus 5.5.
-Fable 5.1 needs 2.1.257. Claude Code 2.1.292 adds the Agent tool's `effort`
+Fable 5.1 needs 2.1.257. `squad doctor` checks for at least 2.1.236, the floor for the
+Project Manager's conversations. Claude Code 2.1.292 adds the Agent tool's `effort`
 parameter, which the Project Manager passes when a role sets an effort; earlier
 versions ignore it. 2.1.295 honours the PreCompact hook's `onFailure: "block"`,
 and its `-p` runs wait for background commands and keep a skill's `allowed-tools`;

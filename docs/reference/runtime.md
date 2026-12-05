@@ -174,68 +174,20 @@ See the [backup and recovery guide](https://github.com/josemodena/squad/blob/mai
 
 Run `squad start` or `bash ${PLUGIN_ROOT}/scripts/start.sh` in Codex (use
 `${CLAUDE_PLUGIN_ROOT}` in Claude). It opens or focuses the main PM in Zellij
-with explicit model and effort. Planning and retrospectives stay in that same
-conversation. The old `meeting.sh start planning|retro` commands redirect here.
+with explicit model and effort. The old `meeting.sh start planning|retro`
+commands redirect here.
 
-Codex uses the managed App Server thread; inspect it with `session inspect` and
-verify role identity with `pm-check --session UUID`. Claude keeps its captured
-UUID and notes under `meeting status pm`; use `meeting checkpoint pm --file NOTES`
-for durable discussion notes. An ambiguous launch refuses a duplicate. Only
-reconcile an ended Claude session after confirming its process and tab are gone.
-Opening a PM session never changes the execution pause or grants scope approval.
+Codex keeps one conversation: the managed App Server thread. Inspect it with
+`session inspect` and verify role identity with `pm-check --session UUID`.
 
-## Owned blockers and continuation
-
-`next` returns dispatches, bounded PM repairs and named external waits. `ready`
-returns `claimable`, `blockers` (category, owner, next action, requires_user) and
-`metadata_repair`. `repair-claim JOB --issue N --worktree PATH --brief FILE` assigns
-existing-scope metadata maintenance to the PM without claiming blocked delivery.
-Use `handoff JOB --file JSON` before `ack JOB`; completed/not-completed, evidence,
-next action, owner, fresh-job permission, transition and tracking are mandatory.
-`recover` exposes timestamped last-read exclusions. See the full guide in the
-repository at `docs/guides/blockers.md`.
-
-Bundled blocker commands are `bash ${PLUGIN_ROOT}/scripts/blocker.sh set ISSUE
---file JSON`, `resolve ISSUE --id ID --file RESOLUTION`, and `visibility`; Claude
-uses `${CLAUDE_PLUGIN_ROOT}`. They preserve Status and back up before writes.
-
-## PM resolution, replies and startup context
-
-Use `pm-claim JOB --issue N --worktree DIR --brief FILE` for stopped-work diagnosis.
-It does not authorise blocked implementation. Pauses, capacity and duplicate ownership
-still apply. `next` reports `resolve-with-pm`; only PM-authored user requests are
-published through `blocker set --pm-job JOB` or `--pm-session UUID` provenance.
-New requests also require `authority_boundary` and `consequence` fields. Legacy
-blockers remain readable and are routed for PM assessment rather than discarded.
-
-`inbox poll` imports GitHub replies without treating them as approvals. The
-conductor calls it on a bounded cadence. `inbox status` reports health; `inbox watch
---issue N --since ISO_TIMESTAMP` registers old requests. A PM resolution handoff
-must record `reply_disposition` for a consumed reply. Later replies remain pending.
-
-`context ROLE [--issue N]` loads the role contract, delegation and reviewed records.
-Claims persist the packet at the returned `context` path. `memory add --file JSON`
-proposes a lesson or decision; `memory review --id ID --file JSON --pm-job JOB`
-reviews it (a captured `--pm-session UUID` is also accepted). `memory list` shows
-committed project records. See the documentation's decisions-and-learning guide
-for schemas, privacy, retention, authority boundaries and observer limitations.
-
-## GitHub reads and grouped handoffs
-
-`ready`, `next` and `board-read` accept `--fresh`; otherwise their Project data may
-come from a shared 60-second cache whose age is printed on stderr. Claims always
-fetch the selected issue directly and recheck dependencies and authority.
-
-`fields ISSUE --file FILE` accepts a nonempty JSON object mapping field names to
-values. It validates all changes against one fresh board snapshot, skips no-ops,
-journals writes and verifies the changed item. It preserves option IDs and never
-adds Status implicitly. A failed operation can have partial writes: reconcile
-the journal before resuming. `field ISSUE NAME VALUE` uses the same implementation.
-
-`api-status` reports local counters and shared cooldowns without making a request.
-A recorded API reset is a durable wake condition; user pause and provider capacity
-still apply. Typed issue/PR reads use REST. Issue-only blocker writes save an
-issue backup and journal, while Project writes retain full fresh board backups.
+Claude Code opens the conversations `pm_sessions` names. With `two`, a
+management session in `management_tab` talks to the Decider in labelled
+messages and runs planning and retrospectives; a work session in
+`conductor_tab` runs delivery. With `one`, a single PM in `conductor_tab` does
+both. Each role keeps one record under `<runtime>/pm/` and is resumed by its
+session id; `squad status` shows each role and `squad start --repair` resolves
+an ambiguous tab. An ambiguous launch refuses a duplicate. Opening a PM session
+never changes the execution pause or grants scope approval.
 
 ## Main PM and effort
 

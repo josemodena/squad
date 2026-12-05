@@ -4,8 +4,10 @@ Coordinate agreed GitHub work through five roles, native subagent notifications,
 durable job records and independent review. This directory is a self-contained
 Claude Code plugin; it does not need the Codex plugin.
 
-Start in your project with `/squad:init`, then run `squad start` in Zellij.
-Talk directly to the PM about planning, delivery and retrospectives. The launcher
+Start in your project with `/squad:init`, then run `squad start`. With
+`pm_sessions: two` you talk to a management session that reports in labelled
+messages (DECISION, WARNING, DONE, STATUS, ANSWER) while a work session runs the
+agents in another zellij tab; with `one`, a single PM does both. The launcher
 selects the configured PM model and effort; loading a skill alone cannot do that.
 Without the short CLI, use `bash <plugin-root>/scripts/start.sh`.
 

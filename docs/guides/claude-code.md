@@ -4,8 +4,11 @@ Install with `claude plugin marketplace add josemodena/squad` and
 `claude plugin install squad@squad`. Start a new session after updating.
 Settings live in `.claude/squad.local.md`; `/squad:init` configures the project.
 
-Run `squad start` in Zellij to open or resume the main Fable/high PM session.
-Planning and retrospectives happen in that conversation.
+Run `squad start` to open or resume the Project Manager (Fable at high effort
+by default). With `pm_sessions: two` it opens two conversations: a management
+session you talk to, which reports in labelled messages, and a work session
+that runs the agents. Planning and retrospectives happen in the management
+session. See [talking to the Project Manager](conversations.md).
 
 The Project Manager uses native subagents and background completion notifications.
 It can coordinate other work while children run and need not end merely to wait.
@@ -27,7 +30,7 @@ It cannot infer exact worker termination from Codex rollout records; an unknown
 Claude worker needs native inspection before replacement. Preserve user holds.
 
 See [the workflow](workflow.md), [commands](../reference/runtime.md), [migration](migration.md) and
-[capability differences](../../README.md#features-and-support).
+[capability differences](../reference/features.md).
 
 ## Install terminal recovery
 
@@ -53,7 +56,9 @@ still open but has stopped working: its tab exists, yet it sits at an empty
 prompt while pieces are In progress. That happens after a usage limit, after
 a turn that ended on an API error, and after any other silent stop. Nothing
 here depends on a model remembering to schedule its own restart; hooks and
-timers do it.
+timers do it. With two conversations only the work session is woken; the
+management session is never woken, but the conductor reopens it in the
+background when its process has gone.
 
 **What records activity.** The plugin's hooks run at every turn boundary
 (`UserPromptSubmit`, `Stop`, `StopFailure`, `SubagentStop`, `PostToolBatch`,
@@ -338,7 +343,7 @@ with `scheduled wake at <time>, source <which>`, `wake` with `wake n of N` or
 | `conductor_wake_message` | the text above | One line that replaces the text after the fixed first sentence |
 | `conductor_background_grace_minutes` | `45` | How long background tasks or wake-ups still due keep an idle session from being woken, with no activity at all |
 | `conductor_alert_command` | none | Command run once, with the alert text as its last argument, when a due wake is refused at more than two checks in a row, for at most 30 seconds; for example the tracker comment above. `bash <plugin>/scripts/push-alert.sh` also fits, but its delivery is unproven |
-| `conductor_session`, `conductor_tab` | `claude`, the Chief of Staff's name as a slug | The zellij session and tab the conductor watches |
+| `conductor_session`, `conductor_tab` | `claude`, `lead` | The zellij session and the work (or single) session's tab, which the conductor watches |
 
 **What it needs.** Zellij 0.44 or later (pane ids on `paste`, `send-keys`,
 `dump-screen` and `list-panes`), and systemd user timers for the one-shot. To
@@ -376,16 +381,7 @@ hold. Remove pending one-shots with
 
 ## Board chat retired
 
-0.9.x could hide every Project Manager message that did not open with a label.
-That hiding is gone, with its hooks, its two commands and its work log. Every
-message the Project Manager writes now shows. For the same reports without the
-noise, set `pm_sessions: two`: you talk to a management session that writes
-only labelled messages (DECISION, WARNING, DONE, STATUS or ANSWER), while the
-work runs in another tab. For example, "Review passed on the export piece;
-merging next" stays in the work tab, while "DONE: Customers can now download
-their invoices as PDF" reaches you. With one session there are no labels and no
-end-of-day or quiet-days STATUS ask any more; `pm_sessions: two` brings both back.
-
-A project whose settings still turn board chat on starts as before; the
-session start and `squad doctor` say once which keys are ignored. Delete
-them. [Migration](migration.md#board-chat-retired) has the steps.
+0.9.x could hide Project Manager messages that did not open with a label. That
+is gone: for labelled reports, use the two conversations. A project whose
+settings still name board chat starts as before and is told once which keys
+are ignored. [Migration](migration.md#board-chat-retired) has the steps.

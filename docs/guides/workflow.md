@@ -18,6 +18,8 @@ Project settings override defaults. The Project Manager sets the model explicitl
 and effort when spawning and records both at bind. Sol engineering roles require
 medium effort. The PM resolves stopped work and commissions technical reassessment
 as needed; routine checks and tracking use CLI scripts. Only the PM originates user escalations; the Project Manager does not build.
+On Claude Code the Project Manager can run as two conversations, one you talk
+to and one that runs the work; see [talking to the Project Manager](conversations.md).
 See the [role job descriptions](../roles/README.md) and
 [delegation policy](../roles/authority.md).
 

@@ -13,6 +13,12 @@
 | Worker ended without a report | Preserve its worktree and processes; inspect `squad recover`, then record reconciliation before replacement. |
 | Merge rejected after a passing review | The PR head changed or integration evidence is missing; review the new exact head. |
 | Timer installed but nothing starts | Check `--no-enable`, user manager status, printed hold path, fresh capacity, and a real pending recovery event. |
+| `squad start` says "Type /exit in tab T" | A Project Manager from 0.9.1 or one started by hand holds that tab. Type `/exit` there, then run `squad start`. |
+| `squad start` refuses an ambiguous tab | Two tabs share a role's name, or a tab cannot be tied to a process. Inspect them, then run `squad start --repair`. |
+| The work tab says it is waiting for the management tab | Answer Claude Code's folder trust question in the `board` tab. |
+| Messages between the two conversations do not arrive | Run `squad doctor`: a `crossSessionInbound: refuse` in any settings file blocks them. `squad relay list --unacked` shows what is waiting. |
+| The `board` tab keeps reopening after `/exit` | The conductor restores it. Use `squad stop` to keep both closed until `squad start`. |
+| An idle session is never woken | Read `<scratch_root>/conductor.log`: every check writes one line with its reason. See [wake an idle session](claude-code.md#wake-an-idle-session). |
 | Codex session model mismatch | Preserve state, wait until idle and use the documented rollover procedure; do not bypass the stored session policy. |
 
 Start with `squad doctor`, `squad quota --json`, `squad status`, and `squad ready`.
