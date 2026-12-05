@@ -339,7 +339,10 @@ class TheProjectManagerSessions(unittest.TestCase):
     def test_doctor_flags_hand_started_role(self):
         self.role('work', True, 5)
         self.activity('w-1', 105)
-        self.activity('by-hand', 106)   # a conversation in the board tab that the launcher never started
+        # A conversation in the board tab that the launcher never started, in a process that is not
+        # the work session's (a child of the work session's process would be the work session's own).
+        self.activity('by-hand', 106, harness_pid=os.getppid(),
+                      harness_started=Path('/proc/%d/stat' % os.getppid()).read_text().rsplit(')', 1)[1].split()[19])
         [line], result = self.doctor_lines('started by hand')
         self.assertTrue(line.startswith('FAIL'), line)
         self.assertIn('tab board', line)
@@ -354,6 +357,15 @@ class TheProjectManagerSessions(unittest.TestCase):
         (self.base / 'home/.claude/settings.json').write_text(json.dumps({'skipDangerousModePermissionPrompt': True}))
         [line], _ = self.doctor_lines('bypass')
         self.assertTrue(line.startswith('OK'), line)
+
+    def test_stop_never_closes_a_tab_from_a_dead_record(self):
+        # The recorded tab id may now name another conversation's tab (zellij reuses ids).
+        self.role('work', False, 5)
+        self.role('management', False, 6)
+        result = self.squad('stop')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.tabs(), ['Tab #1', 'lead', 'board'])
+        self.assertIn('Closed: no tab was open', result.stdout)
 
     def test_stop_refuses_when_the_work_session_has_no_activity_record(self):
         self.role('work', True, 5)
