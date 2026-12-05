@@ -45,8 +45,8 @@ necessary for a particular harness/account combination.
 | Review exact PR head against current main | Shared CLI | Shared CLI |
 | Guard merge against changes after review | Shared merge command | Shared merge command |
 | Persist human pause and quota-policy overrides | Shared runtime | Shared runtime |
-| Fresh subscription-usage reading | App Server rate-limit refresh | **External usage collector required** |
-| Handle short and weekly provider windows | Reads provider windows | Depends on fields supplied by collector |
+| Fresh subscription-usage reading | App Server rate-limit refresh | **Bundled status line collector, installed by you** |
+| Handle short and weekly provider windows | Reads provider windows | Weekly and five-hour windows from the status line input |
 | Resume after capacity reset | Optional systemd/App Server recovery | Optional systemd/Zellij recovery; fresh collector data required |
 | External recovery check interval | 30 seconds | 10 minutes |
 | Managed Project Manager session inspect/attach/rollover | App Server gateway | No equivalent gateway; terminal adapter |

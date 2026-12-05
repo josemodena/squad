@@ -18,6 +18,7 @@ The [runtime reference](docs/runtime.md) ships with this plugin. Without the sho
 
 Full [installation, requirements and tutorials](https://github.com/josemodena/squad/tree/main/docs)
 are maintained in the repository. Linux is the supported runtime. Capacity-aware
-dispatch needs an external usage collector. Optional terminal recovery uses
+dispatch needs a usage reading: install the bundled `scripts/usage-statusline`
+as your Claude Code status line. Optional terminal recovery uses
 systemd/Zellij and currently supports one project per OS user. Preserve deliberate
 pauses across updates.

@@ -21,8 +21,8 @@ project overrides explicitly at dispatch. The PM runs as the main session; four 
 and five role skills ship in the plugin; old implement/review skill invocations remain aliases.
 
 The deterministic execution/tracker CLI, checkpoints, quota-policy override and
-review-gated submit/finish commands match Codex. Usage still comes from the
-configured status-line collector; the policy command does not fabricate readings.
+review-gated submit/finish commands match Codex. Usage comes from the
+bundled status line collector (`usage-statusline`); the policy command does not fabricate readings.
 
 The optional systemd/Zellij conductor retains its harness-specific terminal guard
 and cadence. In native mode it only requests durable recovery when capacity allows.
@@ -46,7 +46,8 @@ it for another project replaces that global configuration. Use interactive
 coordination for additional Claude projects. Codex's adapter has per-project
 instances. The two harnesses use separate launcher files.
 
-The usage collector is an external prerequisite, including for native dispatch.
+The usage collector is a prerequisite, including for native dispatch: install the
+bundled `usage-statusline` as your status line.
 See [the reading contract](../reference/configuration.md#claude-usage-data).
 
 ## Wake an idle session

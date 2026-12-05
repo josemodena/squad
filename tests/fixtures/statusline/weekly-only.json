@@ -1,0 +1,7 @@
+{
+  "session_id": "00000000-0000-0000-0000-000000000000",
+  "version": "2.1.300",
+  "rate_limits": {
+    "seven_day": {"used_percentage": 7, "resets_at": 1738857600}
+  }
+}

@@ -26,7 +26,7 @@ It never needs secrets in this file.
 | `tracks`, `owners`, `statuses` | Existing tracking categories/options |
 | `decider`, `decider_label` | Human decision owner and decision-only work label |
 | `conductor_session`, `conductor_command` | Harness-specific external recovery settings |
-| `conductor_tab` | Claude Code: the zellij tab of the work (or single) session, which the conductor watches; default `lead` |
+| `conductor_tab` | Claude Code: the zellij tab of the work (or single) session, which the conductor watches; default `lead` (older projects: the slug of `chief_of_staff` when that setting is present) |
 | `conductor_wake`, `conductor_wake_after_minutes`, `conductor_wake_after_reset_minutes`, `conductor_wake_limit_repeats`, `conductor_wake_message`, `conductor_background_grace_minutes`, `conductor_alert_command` | Claude Code: waking an idle session (defaults `on`, `[15, 30, 60, 120]`, `2`, `3`, the plugin's text, `45`, none; an alert command may run 30 seconds at most, and the push helper's delivery is unproven, so prefer the guide's tracker-comment example); see [the Claude Code guide](../guides/claude-code.md#wake-an-idle-session) |
 | `pm_sessions` | Claude Code: `two` opens a work session in `conductor_tab` and a management session, the one the Decider talks to, in `management_tab`; `one` opens the Project Manager alone in `conductor_tab`, through the same launcher. *Next release:* `two` becomes the default then; until that release the default is `one`. Each role keeps a record in `<runtime>/pm/`; see [the launcher](#the-project-manager-launcher) and [talking to the Project Manager](../guides/conversations.md). Ignored for Codex |
 | `management_tab` | Claude Code, `pm_sessions: two`: the management session's tab; default `board` |
@@ -61,26 +61,44 @@ rule that prevents early work. See [eligibility rules](runtime.md#planning-and-t
 
 ## Claude usage data
 
-Squad **does not ship a Claude subscription-usage collector**. Its reader consumes
-a file supplied by a separate integration, by default
-`~/.cache/claude-code/usage.json`; `SQUAD_USAGE_FILE` overrides that location.
+`squad quota` reads a usage file, by default `~/.cache/claude-code/usage.json`;
+`SQUAD_USAGE_FILE` overrides that location. This section is the one place its
+shape is described.
 
-The reader expects this shape (illustrative values, not a usable live reading):
+Squad ships a collector for Claude Code: `plugins/claude-code/squad/scripts/usage-statusline`,
+a status line command. Claude Code passes it, on standard input, the
+documented status line fields `rate_limits.seven_day` and
+`rate_limits.five_hour`, each with `used_percentage` (0 to 100) and
+`resets_at` (Unix epoch seconds). It reads only those four values and writes
+the file atomically on each status line update. Claude Code sends them only to
+claude.ai subscribers, and only after a session's first reply; with no weekly
+window in the input the collector writes nothing, so an old file goes stale
+instead of looking fresh. Install it with a `statusLine` entry in
+`~/.claude/settings.json` (`"type": "command"`, `"command": "python3
+<checkout>/plugins/claude-code/squad/scripts/usage-statusline"`), or call it
+with `--quiet` from a status line script of your own; see
+[your first hour, step 4](../getting-started/first-hour.md#4-check-from-the-terminal-3-minutes).
+
+The file's shape (illustrative values, not a usable live reading):
 
 ```json
 {
-  "captured_at": 0,
-  "seven_day": {"used_percentage": 25.0, "resets_at": 0},
-  "provider_windows": [{"used_percentage": 10.0, "resets_at": 0}]
+  "captured_at": 1764950400,
+  "seven_day": {"used_percentage": 41.2, "resets_at": 1765209600},
+  "five_hour": {"used_percentage": 23.5, "resets_at": 1764961200},
+  "provider_windows": [{"used_percentage": 23.5, "resets_at": 1764961200}]
 }
 ```
 
-Timestamps are Unix epoch seconds in UTC. The weekly record is the primary
-allocation input. If the collector supplies short-window records in `provider_windows`, policy checks can
-also block on it. Write the file atomically with genuine current provider data;
-never use the illustrative zero timestamps to bypass capacity checks. Readings
-older than the supported freshness window are stale. Refresh must continue while
-waiting for a reset if unattended recovery is expected.
+`captured_at` and `seven_day` are required. Timestamps are Unix epoch seconds
+in UTC. The weekly record is the primary allocation input. Any record in
+`provider_windows` at 100% or more blocks work until its reset; the collector
+puts the five-hour window there. `five_hour` gives the conductor the reset
+time of a five-hour limit it has hit. A reading older than one hour, or one
+whose weekly reset has passed, is `stale`. The collector only writes while a
+Claude Code session updates its status line, so after a quiet spell the
+reading goes stale until a session works again, and the conductor waits for
+that too. Never write the file by hand or with made-up figures.
 
 `usage_command` is an optional reporting integration (historically `claude-usage`),
 not an included collector. A custom `quota_command` can replace the reader if it

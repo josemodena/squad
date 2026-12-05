@@ -1,11 +1,15 @@
 # Squad
 
-**Squad turns Claude Code into a small software team that you direct from one
-calm conversation.**
+Squad turns Claude Code into a small team of AI agents that plan, build,
+review and merge work on a GitHub repository while you decide what gets built.
+It is for one person or a small team who owns a product and has a week of
+related work at a time, on Linux. It is not for pairing with one agent on one
+change, for macOS or Windows, or for teams whose tracker and process cannot
+change.
 
 You talk to a Project Manager. It plans with you, runs Engineers and Reviewers
 in the background, keeps a GitHub board up to date and reports back in short,
-labelled messages. You decide; the team does the rest.
+labelled messages.
 
 [Your first hour](docs/getting-started/first-hour.md) ·
 [How it works](docs/concepts.md) ·
@@ -17,23 +21,23 @@ labelled messages. You decide; the team does the rest.
 One person can now direct several AI coding agents at once. In practice it
 gets messy fast.
 
-- **You drown in chatter.** Every agent narrates its work. The one line that
+- **Too much output.** Every agent narrates its work. The one line that
   needs your decision scrolls past between test logs.
-- **You lose track of what was decided.** Agreements live in a chat that
+- **Decisions get lost.** Agreements live in a chat that
   compacts, crashes or ends. Next week nobody remembers why.
-- **You pay for idle hours.** A session hits its usage limit at 3pm and sits
+- **Idle hours.** A session hits its usage limit at 3pm and sits
   silent until you notice, long after the limit reset.
-- **Work goes unreviewed.** The agent that wrote the code also says it works.
+- **No second check.** The agent that wrote the code also says it works.
   Nobody else checks before it merges.
 
 ## What you get
 
-- **A team, not a chatbot.** A Project Manager, an Architect, Engineers and two
+- **Five roles.** A Project Manager, an Architect, Engineers and two
   kinds of Reviewer, each with a written job description and its own model.
-- **Only the messages that matter.** You talk to a management conversation that
+- **Five kinds of message.** You talk to a management conversation that
   writes to you in five labels: DECISION, WARNING, DONE, STATUS and ANSWER. The
   noisy work runs in a second conversation you never have to read.
-- **A record you can trust.** Every piece of work is a GitHub issue with a Why,
+- **A record on GitHub.** Every piece of work is a GitHub issue with a Why,
   a What and a How, agreed with you before anyone builds it. The board shows
   where everything stands.
 - **A second pair of eyes on every change.** A different agent reviews each pull
@@ -95,15 +99,24 @@ holds the conversations. The conductor also needs systemd user timers. The
 **Be honest with yourself about the cost.**
 
 - **It spends your allowance.** Several agents working in parallel use a
-  subscription much faster than one chat does. Squad can pace that spending and
-  stop at a cap, but it cannot raise your limits or guarantee lower costs.
-  Every piece carries an estimate as a share of your weekly limit, and you see
-  the sprint's total before you agree it.
-- **You supply the usage reading.** Squad reads your weekly usage from a small
-  JSON file, which your Claude Code status line can write. Squad does not ship
-  that collector. Without the file the quota check says `missing` and holds
+  subscription much faster than one chat does. By default Squad lets the
+  project use up to 14% of your weekly limit a day and stops starting new work
+  at 85% of the week; a day's unused share carries forward within the week.
+  Work already running finishes. Pick lower numbers for a first week. Squad
+  cannot raise your limits or guarantee lower costs. Every piece carries an
+  estimate as a share of your weekly limit, and you see the sprint's total
+  before you agree it.
+- **It needs a usage reading.** The limits above work only with a true
+  reading of your usage. Squad ships a status line command that writes it from
+  the figures Claude Code passes to your status line; you add it to your
+  Claude Code settings. Without it the quota check says `missing` and holds
   every piece back as not ready. See
   [Claude usage data](docs/reference/configuration.md#claude-usage-data).
+- **The agents act as you.** They run commands, push and merge to `main` with
+  your Git and GitHub identity, load the connectors your Claude account has,
+  and by default the conversation you talk to is reachable from your phone.
+  Read [what the agents can do](docs/getting-started/first-hour.md#what-the-agents-can-do-read-before-step-1)
+  before the first start.
 - **It is opinionated.** One week per sprint, one review per change, Why, What
   and How on every issue, and one named person, the Decider (you, if you work
   alone), who agrees every plan. Once you agree a plan, the team builds,
@@ -132,9 +145,10 @@ Then, in the repository you want the team to work on:
    that runs the work. *Next release:* two
    becomes the default then; until that release, `/squad:init` writes one
    unless you ask.
-2. Give Squad a usage reading (see the cost section above). This is the one
-   step that needs a short status-line script of your own; until it exists,
-   Squad plans with you but starts no piece.
+2. Give Squad a usage reading: add the bundled `usage-statusline` command as
+   your Claude Code status line (step 4 of the first hour shows the settings).
+   Until it writes a reading, Squad plans with you but starts no piece. Set
+   `work_permission_mode` too (step 7), or the agents wait for your approval.
 3. Run `squad start`. You land in the `board` tab, where the management
    session greets you in one ANSWER line.
 4. Type "Let's plan the first sprint."

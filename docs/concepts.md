@@ -67,10 +67,11 @@ and every decision it makes is one line in its log.
 ## Quota
 
 You choose how much of your weekly subscription allowance the project may
-spend: a share per day and a cap for the week. Before work starts, Squad reads
+spend: a share per day and a cap for the week (by default 14% a day and 85%
+a week, with unused shares carried forward within the week). Before work starts, Squad reads
 your current usage and gives a verdict: `run`, `suspend`, `stale` or
 `missing`. Work starts only on `run`. You can lift the pacing for a while with
 `squad policy --mode unrestricted --reason "..."`; that never lifts the
 provider's own limits or a pause you set. On Claude Code, Squad reads the usage
-from a file it does not create.
+from a file that its bundled status line command writes; see
 [Claude usage data](reference/configuration.md#claude-usage-data).

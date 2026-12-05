@@ -22,7 +22,54 @@ You need:
 
 [Requirements and permissions](requirements.md) has the details.
 
-## 1. Install Squad (5 minutes)
+## What the agents can do (read before step 1)
+
+Squad starts ordinary Claude Code sessions on your machine, under your own
+accounts. Know what that allows before you start one.
+
+- **They act as you.** The work session, its Engineers and its Reviewers run
+  shell commands, edit files, push branches, open pull requests and merge them
+  to `main`, all with your Git and GitHub identity. Squad does not narrow what
+  Claude Code allows them. The only gate on the server side is your
+  repository's branch protection on GitHub: protect `main` there if you want a
+  person to approve each merge.
+- **The permission mode sets how far they go alone.** The work session starts
+  in the mode `work_permission_mode` names in `.claude/squad.local.md`; unset,
+  it gets your own Claude Code default. A narrow mode (`default`,
+  `acceptEdits`) makes the agents stop and wait for your approval in the `lead`
+  tab, so nothing moves while you are away. A wide one (`auto`, or
+  `bypassPermissions`) lets them work unattended, with all the reach in the
+  first point. [Step 7](#7-watch-the-first-piece-the-rest-of-the-hour-or-later)
+  says which to choose. The management session, the one you talk to, starts in
+  `default` with a short allow-list of its own (`management_permission_mode`).
+- **Other devices can reach the management session.** With
+  `pm_remote_control: on`, the default, it starts with Claude Code's Remote
+  Control: any device signed in to your Claude account can read it and type
+  into it from the Claude app. With `pm_push: on`, also the default, it sends
+  push notifications to those devices. To turn either off, write
+  `pm_remote_control: off` or `pm_push: off` in `.claude/squad.local.md`
+  before `squad start`. With push off, alerts become comments on the sprint
+  issue instead (on a public repository only if you also set
+  `alert_public_repository: allow`, because the comment is public).
+- **They carry your connectors.** Launched sessions load whatever your Claude
+  account and settings connect: claude.ai connectors and MCP servers, for
+  example mail, a calendar or file storage. Squad adds none and removes none.
+  Before the first `squad start`, type `/mcp` in Claude Code to see what is
+  connected, and turn off what the agents should not touch with Claude Code's
+  own controls.
+
+## 1. Sign in to GitHub (2 minutes)
+
+```bash
+gh auth login
+gh auth refresh -s project
+```
+
+The second command grants access to GitHub Projects, where the board lives.
+Sign in first: until you do, the check in the next step prints
+`FAIL GitHub CLI authentication`.
+
+## 2. Install Squad (5 minutes)
 
 ```bash
 git clone https://github.com/josemodena/squad.git
@@ -39,24 +86,20 @@ checkout where it is: the command runs from it. Add the `PATH` line to your
 shell profile if `~/.local/bin` is not already on it.
 
 **What you see.** `doctor` prints one line per check. `OK` lines are fine; fix
-every `FAIL` line before going on. Two lines are expected at this point:
+every `FAIL` line before going on. Three other lines are expected at this
+point:
 
 ```text
 NEXT project settings: invoke the Squad init skill in your harness
 NOTE Claude quota needs a separate usage collector; see docs/reference/configuration.md
+NOTE Model access, GitHub Project write permissions and live worker notifications need a project smoke test.
 ```
+
+The first goes away in step 3 and the usage collector is step 4. The last is a
+reminder that only a real run proves those three things.
 
 [Installation, updates and removal](installation.md) covers fixed releases,
 updates and the marketplace-only route.
-
-## 2. Sign in to GitHub (2 minutes)
-
-```bash
-gh auth login
-gh auth refresh -s project
-```
-
-The second command grants access to GitHub Projects, where the board lives.
 
 ## 3. Set up your repository (10 minutes)
 
@@ -80,8 +123,11 @@ ready, among others:
 - the models for the five roles: Project Manager, Architect, Architecture
   Reviewer, Engineer and Engineering Reviewer (the defaults are fine to start);
 - the tracks: two or three streams of work, such as "App" and "Docs";
-- the weekly turnover day and hour, matching your subscription's reset;
-- the quota: the share of your weekly limit to spend per day, and a cap;
+- the weekly turnover day and hour, the hour in UTC (`sprint_day` and
+  `sprint_hour_utc`; the template says Saturday, 17:00 UTC), matching your
+  subscription's weekly reset;
+- the quota: the share of your weekly limit to spend per day, and a cap for
+  the week (see the defaults below);
 - whether you want one Project Manager conversation or two. Answer **two**:
   one you talk to, which writes only labelled messages, and one that runs the
   work. With one, you talk to the same chat that runs the agents.
@@ -93,6 +139,18 @@ It then writes `.claude/squad.local.md` and creates, on GitHub, the labels, the
 board fields and columns (Backlog, This sprint, In progress, In review, Blocked,
 Done), the issue templates and an `AGENTS.md` stub. It ends by printing the
 board, which is empty. An empty board is a pass.
+
+**What it will spend by default.** The template lets the project use up to
+14% of your weekly limit a day (`quota_daily_percent: 14`) and stops starting
+new work at 85% of the week (`quota_weekly_cap_percent: 85`). A share you do
+not use carries forward within the week: on the third day of your weekly
+window the project may have used up to 42%. The days count from the start of
+that window, as the usage reading in step 4 reports it. When the cap or the
+day's share is reached, work already running finishes and no new piece starts.
+Pick lower numbers for a first week, for example 5 and 30.
+
+**Choose the work session's permission mode now**, before step 5. Step 7 says
+which and why.
 
 Type `/exit` when it has finished. Then commit the shared files (the issue
 templates and `AGENTS.md`) through your normal process. Keep
@@ -116,27 +174,47 @@ squad quota
 
 `missing: no usage reading yet` is likely on a new machine. Until you fix it,
 the Project Manager can plan with you but holds every piece back as not ready.
-This is the one step of the hour that needs a short script of your own.
 
-Squad reads your weekly usage from `~/.cache/claude-code/usage.json`, a file it
-does not create. Claude Code passes your usage limits to your status line
-command, so a small status-line script can write the file each time it runs.
-Keep it fresh: a reading older than an hour counts as `stale`. The file must
-hold the current time and your weekly window, with Unix times in
-seconds:
+**Give Squad a usage reading.** Claude Code passes your subscription's usage to
+your status line command, and Squad ships a status line command that writes it
+where `squad quota` reads it. Add this to `~/.claude/settings.json`, with
+`/path/to/squad` replaced by the checkout from step 2:
 
 ```json
 {
-  "captured_at": 1764950400,
-  "seven_day": {"used_percentage": 25.0, "resets_at": 1765209600}
+  "statusLine": {
+    "type": "command",
+    "command": "python3 /path/to/squad/plugins/claude-code/squad/scripts/usage-statusline"
+  }
 }
 ```
 
-The figures above are an illustrative example, not a reading to copy: a made-up
-file would let Squad spend past your real limit. The full contract, including
-the short windows, is in
-[Claude usage data](../reference/configuration.md#claude-usage-data). Run
-`squad quota` again until it says `run`.
+Your status line then shows `week 41% | 5h 24%` (illustrative figures), and
+each update writes `~/.cache/claude-code/usage.json`. If you already have a
+status line script, keep it and add one line that passes the same input on,
+where `$input` is the JSON your script read from standard input:
+
+```bash
+printf '%s' "$input" | python3 /path/to/squad/plugins/claude-code/squad/scripts/usage-statusline --quiet
+```
+
+The figures arrive only after a session's first reply, so send any message in
+a Claude Code session, then run `squad quota` again until it says `run`. The
+file's shape is in [Claude usage data](../reference/configuration.md#claude-usage-data).
+
+If it still says:
+
+- **`missing`**: no reading has been written yet. Check that the status line
+  shows `week N%`. If it shows `squad: no usage reading yet`, that session has
+  had no reply yet, or you are signed in with an API key: Claude Code passes
+  usage limits only to claude.ai subscribers.
+- **`stale`**: the reading is over an hour old, or your weekly window has
+  reset since it was taken. The file only updates while a Claude Code session
+  is working, so send a message in any session. After a long quiet spell,
+  unattended restarts wait for the same thing.
+
+Never write the file by hand: made-up figures would let Squad spend past your
+real limit.
 
 ## 5. Start the Project Manager (2 minutes)
 
@@ -194,8 +272,40 @@ That is your first planned sprint.
 ## 7. Watch the first piece (the rest of the hour, or later)
 
 Once planning closes, and while `squad quota` says `run`, the work session
-starts on the agreed pieces. You do not need to watch, but the first time it
-helps to see the loop:
+starts on the agreed pieces, as long as its permission mode lets it.
+
+**The permission mode the work session needs.** To work while you are away,
+the work session needs a mode that runs shell commands, pushes and merges
+without asking:
+
+- **`auto`** (recommended). Claude Code lets everything run, while its own
+  background check blocks actions it judges risky, such as a force push or
+  piping a download into a shell. It needs a model that supports auto mode.
+- **`bypassPermissions`** skips every check. Claude Code's documentation says
+  to use it only in an isolated machine, such as a container or a virtual
+  machine. Squad asks you to accept its prompt once: `squad start` says how.
+- **`default`** or **`acceptEdits`** ask you before each shell command, so
+  the work stops at the first one.
+
+Set it in `.claude/squad.local.md`, then restart the sessions with
+`squad stop` and `squad start`:
+
+```yaml
+work_permission_mode: auto
+```
+
+Unset, the work session gets your own Claude Code default. Since Claude Code
+2.1.283 that is `auto` for terminal sessions unless your settings name another.
+`squad status` prints each session's mode and where it came from, for example
+`mode auto from work_permission_mode`.
+
+**When the mode is too narrow**, the board stays at **This sprint**, nothing
+reaches **In progress**, and the `lead` tab shows a Claude Code permission
+question waiting for an answer. Answer it once if you like, then set the mode
+as above. Auto mode can also stop and ask: after it blocks several actions in
+a row, Claude Code goes back to asking, in the same tab.
+
+You do not need to watch, but the first time it helps to see the loop:
 
 - If a piece needs a design, an Architect writes it and an Architecture
   Reviewer checks it first.

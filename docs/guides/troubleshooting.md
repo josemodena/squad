@@ -6,7 +6,8 @@
 | No settings / both harnesses configured | Run the init skill or pass `--harness codex` / `--harness claude-code`; use `--project` from another directory. |
 | Plugin missing after an update | Refresh the marketplace, reinstall, then start a new harness session. |
 | `gh` authenticated but board unreadable | Check Project number, owner type, repository access and Projects scope. |
-| Quota `missing` or `stale` | Codex: inspect App Server refresh output. Claude: verify the external collector and timestamps. |
+| Quota `missing` or `stale` | Codex: inspect App Server refresh output. Claude Code: check that your status line runs the bundled `usage-statusline` and shows `week N%`, then send a message in any session; see [give Squad a usage reading](../getting-started/first-hour.md#4-check-from-the-terminal-3-minutes). |
+| Agreed pieces never reach In progress; the `lead` tab shows a permission question | The work session's permission mode is too narrow (`default` or `acceptEdits` ask before each shell command), or auto mode went back to asking after several blocks. `squad status` shows the mode. Set `work_permission_mode: auto` in `.claude/squad.local.md`, then `squad stop` and `squad start`; see [the permission mode the work session needs](../getting-started/first-hour.md#7-watch-the-first-piece-the-rest-of-the-hour-or-later). |
 | `ready` excludes an issue | Read its reasons: agreement, design, stage/role, estimate, dependencies, status, pause and headroom are separate gates. |
 | Policy override did not resume work | Unrestricted policy does not clear a pause or legacy hold and does not override provider exhaustion. |
 | Claimed job has no bound worker | Inspect native workers before retrying; a spawn response may have been lost. |

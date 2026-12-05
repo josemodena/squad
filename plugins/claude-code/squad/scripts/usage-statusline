@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Claude Code status-line command that writes Squad's usage reading.
+
+Claude Code runs a status-line command after each update and passes it a JSON
+object on stdin. For claude.ai subscribers that object carries, once the
+session has had its first API response:
+
+    rate_limits.seven_day.used_percentage   0 to 100
+    rate_limits.seven_day.resets_at         Unix epoch seconds
+    rate_limits.five_hour.used_percentage   0 to 100
+    rate_limits.five_hour.resets_at         Unix epoch seconds
+
+Those four fields are the only ones read. Each window may be absent: before the
+first response, for API-key sign-in, or once its reset time has passed.
+
+This command writes the file `squad quota` reads, by default
+~/.cache/claude-code/usage.json (SQUAD_USAGE_FILE overrides it):
+
+    {"captured_at": NOW,
+     "seven_day": {"used_percentage": N, "resets_at": T},
+     "five_hour": {"used_percentage": N, "resets_at": T},
+     "provider_windows": [{"used_percentage": N, "resets_at": T}]}
+
+five_hour and provider_windows appear only when the five-hour window is in the
+input. Without a weekly window it writes nothing, so an old file goes stale
+rather than looking fresh. The write is atomic. It prints one short line for
+the status bar and always exits 0, so a bad input never breaks the status line.
+
+    usage-statusline            the status line command itself
+    usage-statusline --quiet    write the file, print nothing (to call from
+                                a status-line script of your own)
+"""
+import json
+import os
+import sys
+import tempfile
+import time
+
+USAGE_FILE = "~/.cache/claude-code/usage.json"
+
+
+def window(limits, name):
+    """{used_percentage, resets_at} for one window, or None when absent or malformed."""
+    meter = limits.get(name) if isinstance(limits, dict) else None
+    if not isinstance(meter, dict):
+        return None
+    used, reset = meter.get("used_percentage"), meter.get("resets_at")
+    if isinstance(used, bool) or isinstance(reset, bool):
+        return None
+    if not isinstance(used, (int, float)) or not isinstance(reset, (int, float)):
+        return None
+    return {"used_percentage": float(used), "resets_at": int(reset)}
+
+
+def reading(data, now):
+    """The usage file's content for one status-line input, or None when it has no weekly window."""
+    limits = data.get("rate_limits") if isinstance(data, dict) else None
+    week = window(limits, "seven_day")
+    if week is None:
+        return None
+    out = {"captured_at": int(now), "seven_day": week}
+    short = window(limits, "five_hour")
+    if short is not None:
+        out["five_hour"] = short
+        out["provider_windows"] = [short]
+    return out
+
+
+def write(path, content):
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".usage-", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(content, handle)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def line(content):
+    if content is None:
+        return "squad: no usage reading yet"
+    text = "week %.0f%%" % content["seven_day"]["used_percentage"]
+    if "five_hour" in content:
+        text += " | 5h %.0f%%" % content["five_hour"]["used_percentage"]
+    return text
+
+
+def main(argv, stdin, stdout, now=None):
+    try:
+        data = json.loads(stdin.read() or "{}")
+    except ValueError:
+        data = {}
+    content = reading(data, time.time() if now is None else now)
+    if content is not None:
+        path = os.path.expanduser(os.environ.get("SQUAD_USAGE_FILE") or USAGE_FILE)
+        try:
+            write(path, content)
+        except OSError as error:
+            if "--quiet" not in argv:
+                stdout.write("squad: cannot write usage file (%s)\n" % error.strerror)
+            return 0
+    if "--quiet" not in argv:
+        stdout.write(line(content) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:], sys.stdin, sys.stdout))
