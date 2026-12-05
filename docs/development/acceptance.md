@@ -72,7 +72,11 @@ repeated id, a question passed to the work session, a closed management tab and
 a killed zellij session each restored by one conductor tick, the wake after a
 resume, the daily STATUS ask, `squad stop`, `status` and `doctor`, and a first
 run under a fresh HOME with no credentials copied (it stops at the sign-in
-screen). It answers the folder-trust dialog of its own scratch project.
+screen). It answers the folder-trust dialog of its own scratch project. It
+never answers Claude Code's offer to make auto mode your default permission
+mode: it refuses to launch when a session's flag settings would not name its
+mode (which keeps that offer away), stops if the offer shows anyway, and
+never types into a screen that shows a dialog.
 Remote Control and push notifications are always off (`pm_remote_control: off`,
 `pm_push: off`), so a run registers nothing on the account and sends nothing
 to a phone; it reads `squad start --dry-run` first and refuses to launch if

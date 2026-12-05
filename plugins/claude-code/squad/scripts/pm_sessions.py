@@ -126,6 +126,16 @@ def bypass_accepted():
     return isinstance(data, dict) and data.get('skipDangerousModePermissionPrompt') is True
 
 
+def user_default_mode():
+    """permissions.defaultMode in the user's own settings, or None."""
+    try:
+        data = json.loads((Path.home() / '.claude/settings.json').read_text())
+    except (OSError, ValueError):
+        return None
+    mode = isinstance(data, dict) and isinstance(data.get('permissions'), dict) and data['permissions'].get('defaultMode')
+    return mode if isinstance(mode, str) and mode else None
+
+
 def started(pid):
     stat = Path('/proc/%d/stat' % pid).read_text()
     return stat[stat.rfind(')') + 2:].split()[19]
@@ -186,7 +196,18 @@ def management_settings(directory, record=None):
         'Bash(squad alert *)', 'Bash(gh issue view *)'] + (['PushNotification'] if push else []) +
         ['SendMessage', 'ListAgents', 'ToolSearch']}}
     data.update(forced_off(record))
+    if record.get('permission_mode'):
+        data['permissions']['defaultMode'] = record['permission_mode']
     return data
+
+
+def pinned_mode(record):
+    """The session's mode named in its flag settings. Claude Code offers once, over the session's
+    first screen, to make auto mode the user's default when the user's settings name another default
+    mode and no other settings source names one; a mode named here never raises that offer, and the
+    user's own settings are left as they are."""
+    mode = record.get('permission_mode')
+    return {'permissions': {'defaultMode': mode}} if mode else {}
 
 
 def render(config, role, directory, own):
@@ -214,7 +235,7 @@ def new_record(config, role, session, resume_id, topic):
               'reason': '', 'started_at': time.time(), 'hook_seen_at': None, 'messaging_socket': None,
               'model': model, 'effort': effort,
               'permission_mode': (config.get('management_permission_mode') or 'default') if role == 'management'
-              else config.get('work_permission_mode') or None,
+              else config.get('work_permission_mode') or user_default_mode(),
               'remote_control': role == 'management' and remote, 'push': role == 'management' and push,
               'pm_remote_control': 'on' if remote else 'off', 'pm_push': 'on' if push else 'off',
               'settings_file': None,
@@ -233,9 +254,9 @@ def argv(record):
     if record['role'] == 'management':
         args += ['--settings', record['settings_file']]
     elif record['role'] == 'work':
-        args += ['--settings', json.dumps(dict(json.loads(ACCEPT), **forced_off(record)))]
-    elif forced_off(record):
-        args += ['--settings', json.dumps(forced_off(record))]
+        args += ['--settings', json.dumps(dict(json.loads(ACCEPT), **forced_off(record), **pinned_mode(record)))]
+    elif forced_off(record) or pinned_mode(record):
+        args += ['--settings', json.dumps(dict(forced_off(record), **pinned_mode(record)))]
     if record.get('permission_mode'):
         args += ['--permission-mode', record['permission_mode']]
     if record.get('remote_control'):

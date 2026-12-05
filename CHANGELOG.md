@@ -5,6 +5,17 @@
 Claude Code, the two conversations proved with real zellij and Claude Code
 (`tests/e2e/two-sessions.sh`, opt-in, never in CI). What the fakes hid:
 
+- On a machine whose own Claude Code settings name a default permission mode
+  other than auto (bypass, say), Claude Code opened its one-time offer to make
+  auto mode the default over the first screen of both launched sessions,
+  because no other settings source named a mode. Each launched session now
+  names the mode it starts in, in its own flag settings (`--settings`): the
+  configured mode, or for the work and single sessions the user's own default
+  when nothing is configured, so the session starts in the same mode as
+  before. The user's settings are not changed. The end-to-end run refuses to
+  launch when a session would not name its mode, never answers that offer
+  (it stops and says what to press in a session of your own), and never types
+  into a screen that shows a dialog.
 - The conductor could not wake a session started with `-n NAME`, which both
   launched roles are: Claude Code draws the name in the input box's top rule,
   and the screen reader took that for no input box. A labelled top rule now

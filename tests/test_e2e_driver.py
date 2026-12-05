@@ -173,6 +173,79 @@ class Refusal(unittest.TestCase):
             self.assertIn('REFUSED: work does not turn push off', (run.dir / 'run.log').read_text())
 
 
+OFFER = textwrap.dedent("""\
+     Make auto mode your default permission mode?
+
+     Auto mode lets Claude handle permission prompts automatically.
+
+     > Yes, set auto mode as my default permission mode
+       No, keep bypass permissions
+
+     Enter to confirm · Esc to close
+""")
+
+
+class AutoModeOffer(unittest.TestCase):
+    """The offer to make auto mode the user's default: the launcher's flag settings must keep it away,
+    and the run never answers it or types into it."""
+
+    def setUp(self):
+        self.d = driver()
+
+    def pinned(self, plan, mode):
+        work = plan['roles'][0]['argv']
+        flags = json.loads(work[4])
+        flags['permissions'] = {'defaultMode': mode}
+        work[4] = json.dumps(flags)
+        plan['management_settings']['permissions'] = {'allow': [], 'defaultMode': 'default'}
+        return plan
+
+    def test_a_plan_without_the_mode_is_refused_when_the_user_names_a_default(self):
+        self.assertEqual(self.d.refusal(quiet_plan()), [])
+        reasons = self.d.refusal(quiet_plan(), user_mode='bypassPermissions')
+        self.assertEqual(len(reasons), 2, reasons)
+        self.assertTrue(all('auto mode' in r for r in reasons), reasons)
+        self.assertEqual(self.d.refusal(self.pinned(quiet_plan(), 'bypassPermissions'), user_mode='bypassPermissions'), [])
+
+    def test_the_user_mode_is_read_from_the_home_given(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(self.d.user_mode(tmp))
+            (Path(tmp) / '.claude').mkdir()
+            (Path(tmp) / '.claude/settings.json').write_text(json.dumps({'permissions': {'defaultMode': 'acceptEdits'}}))
+            self.assertEqual(self.d.user_mode(tmp), 'acceptEdits')
+
+    def test_the_runs_own_settings_pass_the_dry_run_over_a_bypass_default(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'HOME': tmp}):
+            (Path(tmp) / '.claude').mkdir()
+            (Path(tmp) / '.claude/settings.json').write_text(json.dumps(
+                {'permissions': {'defaultMode': 'bypassPermissions'}, 'skipDangerousModePermissionPrompt': True}))
+            run = self.d.Run(Path(tmp) / 'e2e', keep=False)
+            run.setup()
+            with patch.object(self.d, 'managed_settings', return_value=None):
+                self.d.guard(run)
+            self.assertIn('no session carries Remote Control or push', (run.dir / 'run.log').read_text())
+
+    def test_the_offer_is_never_answered_and_stops_the_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self.d.Run(Path(tmp) / 'e2e', keep=False)
+            with patch.object(run, 'keys') as keys, self.assertRaises(SystemExit) as raised:
+                run.answer_dialog('management', 7, OFFER)
+            keys.assert_not_called()
+            self.assertEqual(raised.exception.code, 3)
+            self.assertIn('auto mode', ' '.join(run.log_lines))
+            self.assertIn('No, keep', ' '.join(run.log_lines))
+
+    def test_nothing_is_typed_into_a_dialog(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self.d.Run(Path(tmp) / 'e2e', keep=False)
+            with patch.object(run, 'pane_of', return_value=7), patch.object(run, 'wait_idle', return_value=False), \
+                    patch.object(run, 'dump', return_value=OFFER), patch.object(run, 'z') as z, \
+                    patch.object(run, 'keys') as keys, self.assertRaises(RuntimeError):
+                run.type('work', 'Check: reply ok.')
+            z.assert_not_called()
+            keys.assert_not_called()
+
+
 class ScratchSettings(unittest.TestCase):
     def test_both_projects_carry_remote_control_and_push_off_in_local_settings(self):
         d = driver()

@@ -75,6 +75,8 @@ QUIET = ('pm_remote_control: off', 'pm_push: off')
 MODEL = os.environ.get('E2E_MODEL', 'haiku')
 TURN = float(os.environ.get('E2E_TURN_TIMEOUT', '240'))
 CODEWORD = 'BLUEFINCH-%s' % secrets.token_hex(2).upper()
+# Claude Code's one-time offer to make auto mode the user's default permission mode.
+AUTO_OFFER = re.compile(r'auto mode (?:as )?your default permission mode|set auto mode as my default', re.I)
 
 
 class Run:
@@ -213,6 +215,11 @@ class Run:
     def type(self, role, text):
         pane = self.pane_of(role)
         self.wait_idle(role, quiet=3)
+        state, detail, _ = wake.read_screen(self.dump(pane))
+        if state == 'dialog':
+            # Text pasted into a dialog could answer it: the check fails instead.
+            self.log('not typed into %s, a dialog is open: %s' % (role, detail))
+            raise RuntimeError('%s shows a dialog, so nothing was typed: %s' % (role, detail))
         self.z('paste', '--pane-id', 'terminal_%s' % pane, text, check=True)
         time.sleep(0.8)
         self.keys(pane, 'Enter')
@@ -308,6 +315,14 @@ class Run:
             return
         self.dialogs.append({'role': role, 'at': time.strftime('%H:%M:%S'), 'screen': flat[-700:]})
         self.log('dialog in %s: %s' % (role, flat[-300:]))
+        if AUTO_OFFER.search(flat):
+            # Either answer is recorded in the user's own Claude Code files ("Yes" makes auto mode their
+            # default), and the launcher's flag settings should have kept this screen away: stop.
+            self.log('STOPPED: Claude Code offers to make auto mode your default permission mode in the %s '
+                     'session. The run answers nothing here. The launcher names each session\'s mode in its '
+                     'flag settings to prevent this screen, so this is a defect to report. In a session of your '
+                     'own, choose "No, keep ..." to leave your settings as they are.' % role)
+            raise SystemExit(3)
         if 'trust' in flat.lower() and 'folder' in flat.lower():
             # The default answer is "No, exit", listed first: move down to "Yes".
             self.keys(pane, 'Down', 'Enter')
@@ -372,9 +387,11 @@ class Run:
 # --- refusing and cleaning ---------------------------------------------------------
 
 
-def refusal(plan, managed=None):
+def refusal(plan, managed=None, user_mode=None):
     """Why this dry-run plan of squad start must not be launched: a session would carry Remote Control
-    or push notifications. Empty when every session has both off in its flag settings."""
+    or push notifications, or, when the user's settings name a default mode (user_mode), a session's
+    flag settings would not name its own, so Claude Code would offer to make auto mode the default over
+    its first screen. Empty when every session has both off and its mode named."""
     reasons = []
     roles = plan.get('roles') or []
     if not roles:
@@ -398,10 +415,23 @@ def refusal(plan, managed=None):
         for key, what in (('remoteControlAtStartup', 'Remote Control'), ('agentPushNotifEnabled', 'push')):
             if flags.get(key) is not False:
                 reasons.append('%s does not turn %s off (%s is %r)' % (name, what, key, flags.get(key)))
+        if user_mode and not (flags.get('permissions') or {}).get('defaultMode'):
+            reasons.append('%s names no permission mode in its flag settings, so Claude Code would offer to make '
+                           'auto mode your default (your settings name %s)' % (name, user_mode))
     for key, what in (('remoteControlAtStartup', 'Remote Control'), ('agentPushNotifEnabled', 'push')):
         if isinstance(managed, dict) and managed.get(key) is True:
             reasons.append('the managed settings turn %s on for every session, beating the run\'s flags' % what)
     return reasons
+
+
+def user_mode(home=None):
+    """permissions.defaultMode in the user's own Claude Code settings under home, or None."""
+    try:
+        data = json.loads((Path(home or Path.home()) / '.claude/settings.json').read_text())
+    except (OSError, ValueError):
+        return None
+    mode = isinstance(data, dict) and isinstance(data.get('permissions'), dict) and data['permissions'].get('defaultMode')
+    return mode if isinstance(mode, str) and mode else None
 
 
 def managed_settings():
@@ -419,7 +449,8 @@ def guard(run, cwd=None, env=None):
         plan = json.loads(out.stdout[out.stdout.index('{'):out.stdout.rindex('}') + 1])
     except ValueError:
         plan = {}
-    reasons = refusal(plan, managed_settings()) if out.returncode == 0 else [
+    home = (env or {}).get('HOME') or os.environ.get('HOME')
+    reasons = refusal(plan, managed_settings(), user_mode(home)) if out.returncode == 0 else [
         'squad start --dry-run exited %d: %s' % (out.returncode, out.stderr.strip()[-300:])]
     if reasons:
         run.log('REFUSED: ' + '; '.join(reasons))
