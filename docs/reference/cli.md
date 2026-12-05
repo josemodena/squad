@@ -85,11 +85,13 @@ export only. `board restore FILE --dry-run` reports differences and blockers.
 Apply requires `--apply --confirm PROJECT_NODE_ID --plan CONFIRMATION_HASH`; `--status-only` narrows scope.
 See [storage, multi-project isolation and recovery limits](../guides/board-backup.md).
 
-## Direct Project Manager meetings
+## Older meeting commands
 
-`squad meeting start planning|retro [--dry-run]` opens or focuses a Zellij tab.
-Use `meeting status KIND`, `meeting checkpoint KIND --file NOTES [--session-id UUID]`,
-`meeting complete KIND --file OUTCOME`, and `meeting reconcile KIND --reason TEXT`
-for recovery and handoff. See the [meeting guide](../guides/meetings.md).
+`squad meeting start planning|retro` is an alias for `squad start`. On Claude
+Code the other `meeting` subcommands (`status`, `checkpoint`, `complete`,
+`reconcile`) act only on records of sessions started before the current
+launcher. Inspect today's conversations with `squad status` and repair an ambiguous start
+with `squad start --repair`; see
+[talking to the Project Manager](../guides/conversations.md#start-stop-and-recover).
 
 See [owned blockers and continuation](../guides/blockers.md) for `next`, `blocker`, `repair-claim`, claim assessments and mandatory handoffs.

@@ -41,6 +41,19 @@ Claude Code, the switch to two conversations:
 - No Squad command writes the settings file; the init skill, which does, now
   tells the person in one line that it changed and how to save it.
 
+Claude Code, a usage reading without a script of your own:
+
+- `scripts/usage-statusline`, a status line command, writes the usage file
+  `squad quota` reads. It reads only the documented status line fields
+  `rate_limits.seven_day` and `rate_limits.five_hour` (`used_percentage`,
+  `resets_at`), writes `captured_at`, `seven_day`, `five_hour` and
+  `provider_windows` atomically, prints a short `week N% | 5h N%` line, writes
+  nothing when the input has no weekly window (so an old file goes stale
+  rather than looking fresh) and always exits 0. `--quiet` lets a status line
+  script of your own call it. Unit tests run it over sample inputs shaped as
+  the documentation shows them and read the result with `claude-quota`. The
+  reading still only moves while a session updates its status line.
+
 Claude Code, the two conversations proved with real zellij and Claude Code
 (`tests/e2e/two-sessions.sh`, opt-in, never in CI). What the fakes hid:
 
