@@ -38,19 +38,6 @@ Rollback: preserve runtime storage/checkpoints and disable new launches, then
 install the previous plugin. Do not remove runtime ownership records while workers
 may still be alive. Reconcile before launching from any older workflow.
 
-## Repository layout in 0.4
-
-The Claude plugin moved from the repository root to `plugins/claude-code/squad/`.
-The Codex plugin moved from `plugins/squad/` to `plugins/codex/squad/`. Marketplace
-names and the `squad` plugin name are unchanged. Update the marketplace before
-reinstalling; hard-coded development paths must be updated.
-
-The new `squad` CLI makes source/cache paths unnecessary for ordinary commands.
-Use `squad git` for the Git wrapper and `squad conductor install` for recovery.
-Existing script entry points still exist inside their respective packages.
-Reinstall recovery units with `--no-enable` while preserving any pause/hold; the
-harness-specific launchers avoid collisions when both plugins are installed.
-
 For a model-only update, follow [model updates](model-updates.md); no board
 migration or new Project fields are needed.
 
