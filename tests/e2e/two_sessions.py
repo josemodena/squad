@@ -404,8 +404,9 @@ class Run:
 
 def refusal(plan, managed=None, user_mode=None):
     """Why this dry-run plan of squad start must not be launched: a session would carry Remote Control,
-    push notifications or the account's claude.ai connectors, or, when the user's settings name a default mode (user_mode), a session's
-    flag settings would not name its own, so Claude Code would offer to make auto mode the default over
+    push notifications or the account's claude.ai connectors (in its environment or its flag settings),
+    or, when the user's settings name a default mode (user_mode), a session's flag settings would not
+    name its own, so Claude Code would offer to make auto mode the default over
     its first screen. Empty when every session has both off and its mode named."""
     reasons = []
     roles = plan.get('roles') or []
@@ -434,6 +435,9 @@ def refusal(plan, managed=None, user_mode=None):
         for key, what in (('remoteControlAtStartup', 'Remote Control'), ('agentPushNotifEnabled', 'push')):
             if flags.get(key) is not False:
                 reasons.append('%s does not turn %s off (%s is %r)' % (name, what, key, flags.get(key)))
+        if flags.get('disableClaudeAiConnectors') is not True:
+            reasons.append('%s flag settings do not turn the connectors off (disableClaudeAiConnectors is %r)'
+                           % (name, flags.get('disableClaudeAiConnectors')))
         if user_mode and not (flags.get('permissions') or {}).get('defaultMode'):
             reasons.append('%s names no permission mode in its flag settings, so Claude Code would offer to make '
                            'auto mode your default (your settings name %s)' % (name, user_mode))

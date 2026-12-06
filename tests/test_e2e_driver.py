@@ -123,12 +123,13 @@ def quiet_plan():
     """A dry-run plan of squad start with both sessions quiet, in the launcher's own shape."""
     return {'roles': [
         {'role': 'work', 'argv': ['claude', '-n', 'e2e-abcdef-work', '--settings', json.dumps(
-            {'crossSessionInbound': 'accept', 'remoteControlAtStartup': False, 'agentPushNotifEnabled': False}),
+            {'crossSessionInbound': 'accept', 'remoteControlAtStartup': False, 'agentPushNotifEnabled': False,
+             'disableClaudeAiConnectors': True}),
             'prompt'], 'env': {'set': {'ENABLE_CLAUDEAI_MCP_SERVERS': 'false'}}},
         {'role': 'management', 'argv': ['claude', '-n', 'e2e-abcdef-board', '--settings', '/x/management-settings.json',
                                         'Greet'], 'env': {'set': {'ENABLE_CLAUDEAI_MCP_SERVERS': 'false'}}}],
         'management_settings': {'crossSessionInbound': 'accept', 'remoteControlAtStartup': False,
-                                'agentPushNotifEnabled': False}}
+                                'agentPushNotifEnabled': False, 'disableClaudeAiConnectors': True}}
 
 
 class Refusal(unittest.TestCase):
@@ -159,6 +160,10 @@ class Refusal(unittest.TestCase):
             'management keeps the connectors': lambda p: p['roles'][1]['env']['set'].update(
                 ENABLE_CLAUDEAI_MCP_SERVERS='true'),
             'no environment shown': lambda p: p['roles'][0].pop('env'),
+            'work flag settings keep the connectors': lambda p: work(p).__setitem__(4, json.dumps(
+                {'crossSessionInbound': 'accept', 'remoteControlAtStartup': False, 'agentPushNotifEnabled': False})),
+            'management flag settings keep the connectors': lambda p: p['management_settings'].pop(
+                'disableClaudeAiConnectors'),
             'no session': lambda p: p.__setitem__('roles', []),
         }
         for what, edit in cases.items():

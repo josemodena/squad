@@ -444,8 +444,15 @@ class Connectors(Fixture):
             seen[role] = started
         return seen
 
+    def flags(self, argv):
+        value = argv[argv.index('--settings') + 1] if '--settings' in argv else '{}'
+        return json.loads(Path(value).read_text() if value.startswith('/') else value)
+
     def off(self, started):
-        return started['env'].get(self.SWITCH) == 'false'
+        """Both layers: the variable in the environment, and the flag setting, which a settings file's
+        env block cannot undo."""
+        return (started['env'].get(self.SWITCH) == 'false'
+                and self.flags(started['argv']).get('disableClaudeAiConnectors') is True)
 
     def test_off_every_started_session_runs_without_connectors(self):
         self.write_settings(pm_sessions='two', pm_connectors='off')
@@ -482,6 +489,7 @@ class Connectors(Fixture):
         self.assertTrue(self.off(seen['work']))
         # Left as the user's own environment says, not forced either way.
         self.assertEqual(seen['management']['env'].get(self.SWITCH), 'true')
+        self.assertNotIn('disableClaudeAiConnectors', self.flags(seen['management']['argv']))
 
     def test_the_single_session_follows_the_work_session(self):
         for value in ('work-off', 'off'):
@@ -500,6 +508,7 @@ class Connectors(Fixture):
         seen = self.launched()
         for role, started in seen.items():
             self.assertEqual(started['env'].get(self.SWITCH), 'true', role)
+            self.assertNotIn('disableClaudeAiConnectors', self.flags(started['argv']), role)
             self.assertIs(self.record(role)['connectors'], True)
 
     def test_dry_run_shows_the_switch(self):

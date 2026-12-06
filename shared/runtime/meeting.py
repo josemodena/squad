@@ -57,6 +57,15 @@ def model_config(config, harness):
     return model, effort
 
 
+def connectors_value(config):
+    """Claude Code's pm_connectors: on (the default), work-off or off; a meeting is not the work session,
+    so only off starts it without the account's claude.ai connectors."""
+    value = str(config.get('pm_connectors') or 'on').strip().lower()
+    if value not in ('on', 'work-off', 'off'):
+        raise ValueError('pm_connectors must be on, work-off or off, not %s' % value)
+    return value
+
+
 def harness_argv(record):
     prompt = record['prompt']
     if record['harness'] == 'codex':
@@ -66,6 +75,8 @@ def harness_argv(record):
         return args + ['-C', record['project'], '-m', record['model'], '-c',
                        'model_reasoning_effort='+json.dumps(record['effort']), prompt]
     args = ['claude', '--model', record['model'], '--effort', record['effort']]
+    if connectors_value(record['config']) == 'off':
+        args += ['--settings', json.dumps({'disableClaudeAiConnectors': True})]
     if record.get('session_id'):
         args += ['--resume', record['session_id']]
     return args + [prompt]
@@ -99,6 +110,8 @@ Already agreed execution can continue independently; do not edit implementation 
 
 def launch(config, harness, kind, dry_run=False):
     model, effort = model_config(config, harness)
+    if harness == 'claude-code':
+        connectors_value(config)
     directory = namespace(config, harness)
     path = directory/(kind+'.json')
     project = str(Path(config['project_dir']).expanduser().resolve())
@@ -168,14 +181,17 @@ def run_meeting(path):
     env = os.environ.copy()
     # A Zellij server can retain another project's environment. Pin this meeting.
     for key in list(env):
-        if key.startswith(('SQUAD_','CLAUDE_CODE_MESSAGING_','CLAUDE_CODE_BRIDGE_')) or key in ('CLAUDECODE','CLAUDE_CODE_ENTRYPOINT','CLAUDE_PROJECT_DIR','CODEX_THREAD_ID','CODEX_PROJECT_DIR'):
+        if key.startswith(('SQUAD_','CLAUDE_CODE_MESSAGING_','CLAUDE_CODE_BRIDGE_')) or key in (
+                'CLAUDECODE','CLAUDE_CODE_ENTRYPOINT','CLAUDE_PROJECT_DIR','CODEX_THREAD_ID','CODEX_PROJECT_DIR',
+                'CLAUDE_CODE_SESSION_ID','CLAUDE_CODE_CHILD_SESSION','CLAUDE_CODE_SESSION_ATTENDED',
+                'CLAUDE_CODE_CHILD_NOTES_DIR','CLAUDE_PID'):
             env.pop(key,None)
     env.update({'SQUAD_SETTINGS':record['settings_file'], 'SQUAD_PROJECT_DIR':record['project'],
                 'SQUAD_MEETING_ID':record['id'], 'SQUAD_MEETING_RECORD':str(path),
                 'SQUAD_HARNESS':record['harness'],
                 'SQUAD_RUNTIME_DIR':str(root(record['config']))})
-    # Claude Code: pm_connectors off starts this conversation without the account's claude.ai connectors.
-    if record['harness']=='claude-code' and str(record['config'].get('pm_connectors') or '').strip().lower()=='off':
+    # Claude Code: pm_connectors off also sets the variable, the second layer beside the flag setting.
+    if record['harness']=='claude-code' and connectors_value(record['config'])=='off':
         env['ENABLE_CLAUDEAI_MCP_SERVERS']='false'
     try:
         code = subprocess.call(harness_argv(record), cwd=record['project'], env=env)

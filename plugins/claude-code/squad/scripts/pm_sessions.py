@@ -245,6 +245,10 @@ def forced_off(record):
         out['remoteControlAtStartup'] = False
     if record.get('pm_push') == 'off':
         out['agentPushNotifEnabled'] = False
+    # The first layer: true in any settings source wins, so a settings file's env block that names
+    # ENABLE_CLAUDEAI_MCP_SERVERS cannot turn the connectors back on. The variable is the second layer.
+    if record.get('connectors') is False:
+        out['disableClaudeAiConnectors'] = True
     return out
 
 

@@ -60,7 +60,9 @@ accounts. Know what that allows before you start one.
   agents run, then starts without them, and so do its subagents. With
   `pm_connectors: off` the management session starts without them too. This
   applies to every start, including a restart by `squad start` or the
-  conductor, and leaves your other Claude Code sessions as they are.
+  conductor, and leaves your other Claude Code sessions as they are. A
+  change takes effect when each session next starts: a session already
+  running keeps what it started with until then.
   `squad status` and `squad doctor` show it. MCP servers you added yourself
   are not claude.ai connectors and still load: type `/mcp` in Claude Code to
   see what is connected, and turn off what the agents should not touch with
