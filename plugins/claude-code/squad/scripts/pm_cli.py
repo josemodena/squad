@@ -226,10 +226,13 @@ def status_lines(config):
         push = record.get('push', role == 'management')
         # A record from before permission_mode_from names only the mode it passed, if any.
         mode = record.get('permission_mode_from') or record.get('permission_mode') or 'not recorded'
-        lines.append('%s: tab %s, name %s, %s, %s, last turn %s, relay %s, Remote Control %s, push %s, mode %s' % (
+        # A record from before pm_connectors started with the account's connectors.
+        reach = 'on' if record.get('connectors', True) else 'off'
+        lines.append('%s: tab %s, name %s, %s, %s, last turn %s, relay %s, Remote Control %s, push %s, connectors %s, '
+                     'mode %s' % (
             role, record.get('tab'), record.get('name'), 'live' if alive else 'dead', state, last,
             ('unacked ' + ', '.join(pending)) if pending else 'nothing unacked',
-            'on' if record.get('remote_control') else 'off', 'on' if push else 'off', mode))
+            'on' if record.get('remote_control') else 'off', 'on' if push else 'off', reach, mode))
     return lines
 
 
@@ -286,6 +289,21 @@ def remote_and_push(config):
     return out
 
 
+def connectors(config):
+    """What pm_connectors does to the launched sessions."""
+    try:
+        value = pm.connectors(config)
+    except ValueError as error:
+        return ('FAIL', '%s; squad start refuses until it is' % error)
+    if value == 'on':
+        return ('NOTE', 'launched sessions load your claude.ai connectors (pm_connectors: on); work-off or off '
+                'starts them without')
+    who = 'every launched session' if value == 'off' else 'the work session' + (
+        '' if pm.mode(config) == 'two' else ' (here the single session)')
+    return ('OK', 'claude.ai connectors off for %s (pm_connectors: %s), whatever your own Claude Code settings say'
+            % (who, value))
+
+
 def doctor(config):
     checks = []   # (status, text); status is OK, FAIL or NOTE
     two = pm.mode(config) == 'two'
@@ -321,6 +339,7 @@ def doctor(config):
                 checks.append(('FAIL', 'tab %s holds a conversation started by hand, not by squad start: type /exit '
                                'there, then run squad start' % other[0]))
     checks += remote_and_push(config)
+    checks.append(connectors(config))
     retired = pm.retired_notice(config)
     if retired:
         checks.append(('NOTE', retired))

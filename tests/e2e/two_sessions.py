@@ -8,8 +8,12 @@ renamed or closed.
 
 Remote Control and push notifications are always off (pm_remote_control: off,
 pm_push: off): a run never registers a session on the account or sends a
-notification. Before anything is launched, the dry-run command lines are read
-and the run refuses if either session would carry either. On every exit path
+notification. Both sessions start without the account's claude.ai connectors
+(pm_connectors: off), and the scratch projects' local settings turn the
+connectors off again and deny PushNotification and RemoteTrigger. Before
+anything is launched, the dry-run command lines and environments are read and
+the run refuses if either session would carry Remote Control, push or the
+connectors. On every exit path
 (a failed check, an exception, TERM, HUP or Ctrl-C) the run's zellij sessions
 and its Claude Code processes (the recorded pids, each killed only once its own
 command line shows the run's session name) are killed, and the run folder and
@@ -20,7 +24,8 @@ through a `claude` wrapper on PATH that adds --plugin-dir, so the run tests
 the code here, not an installed copy.
 
 Checks (each passed, failed or not reached, with what was seen):
-  1 start      squad start opens work then management; both listed by name; roles; records
+  1 start      squad start opens work then management; both listed by name; roles; records;
+               each running Claude Code process has ENABLE_CLAUDEAI_MCP_SERVERS=false
   2 relay      a FOR DECIDER report added with relay add --text reaches management once, with
                no permission prompt; the same id again writes nothing
   3 question   management asks work a question it cannot answer and comes back
@@ -73,7 +78,7 @@ MANAGED = Path('/etc/claude-code/managed-settings.json')
 HEX = r'[0-9a-f]{6}'
 ZELLIJ_NAME = re.compile(r'^e2e-squad-(?:fresh-)?(%s)$' % HEX)
 SESSION_NAME = re.compile(r'^e2e-(%s)-(?:fresh-)?(?:board|work)$' % HEX)
-QUIET = ('pm_remote_control: off', 'pm_push: off')
+QUIET = ('pm_remote_control: off', 'pm_push: off', 'pm_connectors: off')
 MODEL = os.environ.get('E2E_MODEL', 'haiku')
 TURN = float(os.environ.get('E2E_TURN_TIMEOUT', '240'))
 CODEWORD = 'BLUEFINCH-%s' % secrets.token_hex(2).upper()
@@ -133,7 +138,7 @@ class Run:
         return self.project / '.claude/squad.local.md'
 
     def set_setting(self, key, value):
-        if key in ('pm_remote_control', 'pm_push'):
+        if key in ('pm_remote_control', 'pm_push', 'pm_connectors'):
             raise ValueError('the e2e run keeps %s off' % key)
         path = self.settings_path()
         text = path.read_text()
@@ -398,12 +403,17 @@ class Run:
 
 
 def refusal(plan, managed=None, user_mode=None):
-    """Why this dry-run plan of squad start must not be launched: a session would carry Remote Control
-    or push notifications, or, when the user's settings name a default mode (user_mode), a session's
-    flag settings would not name its own, so Claude Code would offer to make auto mode the default over
+    """Why this dry-run plan of squad start must not be launched: a session would carry Remote Control,
+    push notifications or the account's claude.ai connectors (in its environment or its flag settings),
+    or, when the user's settings name a default mode (user_mode), a session's flag settings would not
+    name its own, so Claude Code would offer to make auto mode the default over
     its first screen. Empty when every session has both off and its mode named."""
     reasons = []
     roles = plan.get('roles') or []
+    for role in roles:
+        if ((role.get('env') or {}).get('set') or {}).get('ENABLE_CLAUDEAI_MCP_SERVERS') != 'false':
+            reasons.append('%s would start with the account\'s connectors (ENABLE_CLAUDEAI_MCP_SERVERS is not '
+                           'false)' % role.get('role'))
     if not roles:
         reasons.append('the dry run lists no session')
     for role in roles:
@@ -425,6 +435,9 @@ def refusal(plan, managed=None, user_mode=None):
         for key, what in (('remoteControlAtStartup', 'Remote Control'), ('agentPushNotifEnabled', 'push')):
             if flags.get(key) is not False:
                 reasons.append('%s does not turn %s off (%s is %r)' % (name, what, key, flags.get(key)))
+        if flags.get('disableClaudeAiConnectors') is not True:
+            reasons.append('%s flag settings do not turn the connectors off (disableClaudeAiConnectors is %r)'
+                           % (name, flags.get('disableClaudeAiConnectors')))
         if user_mode and not (flags.get('permissions') or {}).get('defaultMode'):
             reasons.append('%s names no permission mode in its flag settings, so Claude Code would offer to make '
                            'auto mode your default (your settings name %s)' % (name, user_mode))
@@ -472,7 +485,8 @@ def managed_settings():
 
 
 def guard(run, cwd=None, env=None):
-    """Refuse (SystemExit 2) unless squad start's dry run shows Remote Control and push off for both."""
+    """Refuse (SystemExit 2) unless squad start's dry run shows Remote Control, push and connectors off
+    for both."""
     out = subprocess.run([str(run.bin / 'squad'), 'start', '--dry-run'], cwd=cwd or run.project, capture_output=True,
                          text=True, timeout=120, stdin=subprocess.DEVNULL, env=env or run.env())
     try:
@@ -486,7 +500,7 @@ def guard(run, cwd=None, env=None):
     if reasons:
         run.log('REFUSED: ' + '; '.join(reasons))
         raise SystemExit(2)
-    run.log('dry run: no session carries Remote Control or push')
+    run.log('dry run: no session carries Remote Control, push or connectors')
 
 
 def command_line(pid):
@@ -513,6 +527,15 @@ def ours(pid, base, hexes):
             if re.fullmatch('run-' + HEX, top) and top[4:] in hexes:
                 return True
     return False
+
+
+def process_env(pid):
+    """The environment a running process started with, or {} when it cannot be read."""
+    try:
+        raw = Path('/proc/%d/environ' % int(pid)).read_bytes()
+    except (OSError, TypeError, ValueError):
+        return {}
+    return dict(item.split('=', 1) for item in raw.decode(errors='replace').split('\0') if '=' in item)
 
 
 def gone(pid):
@@ -662,6 +685,10 @@ def check_start(run):
             role, rec.get('pid'), alive, rec.get('tab_id'), pane, rec.get('session_id'),
             bool(run.transcript(role)), bool(rec.get('messaging_socket'))))
         ok = ok and alive and pane is not None and bool(run.transcript(role))
+        # The running Claude Code process itself, not the plan: its environment holds the switch.
+        switch = process_env(rec.get('pid')).get('ENABLE_CLAUDEAI_MCP_SERVERS')
+        seen.append('%s: ENABLE_CLAUDEAI_MCP_SERVERS=%s' % (role, switch))
+        ok = ok and switch == 'false'
     # Ask each its role, and have it list the sessions; the listing is read from its transcript.
     answers = {}
     for role in ('management', 'work'):
@@ -1044,11 +1071,13 @@ def outcome(wanted, results):
 
 
 def write_quiet_local(project):
-    """A second guard beside the flag settings: Remote Control and push off in the project's own local
-    settings, which Claude Code reads before anything else."""
+    """A second guard beside the flag settings and the launch environment: Remote Control, push and the
+    claude.ai connectors off, and the push and remote-trigger tools denied, in the scratch project's own
+    local settings. Only sessions in this throwaway folder read the file."""
     (project / '.claude').mkdir(parents=True, exist_ok=True)
     (project / '.claude/settings.local.json').write_text(json.dumps(
-        {'remoteControlAtStartup': False, 'agentPushNotifEnabled': False}, indent=2))
+        {'remoteControlAtStartup': False, 'agentPushNotifEnabled': False, 'disableClaudeAiConnectors': True,
+         'permissions': {'deny': ['PushNotification', 'RemoteTrigger']}}, indent=2))
 
 
 def project_settings(env):

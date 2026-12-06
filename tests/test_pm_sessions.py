@@ -399,6 +399,131 @@ class RemoteControlAndPush(Fixture):
         self.assertEqual(self.calls(), [])
 
 
+SPY_CLAUDE = r'''
+import json, os, sys
+if '--version' in sys.argv:
+    print('2.1.336 (Claude Code)')
+    sys.exit(0)
+with open(os.environ['SPY_LOG'], 'a') as f:
+    f.write(json.dumps({'argv': sys.argv[1:], 'env': dict(os.environ)}) + '\n')
+'''
+
+
+class Connectors(Fixture):
+    """pm_connectors: the sessions Squad starts run without the account's claude.ai connectors.
+    Each test runs the very command a tab is opened with, as a process, so the claude it starts is
+    the one checked: its environment must carry ENABLE_CLAUDEAI_MCP_SERVERS=false."""
+
+    SWITCH = 'ENABLE_CLAUDEAI_MCP_SERVERS'
+
+    def setUp(self):
+        super().setUp()
+        (self.bin / 'claude').write_text('#!' + sys.executable + '\n' + SPY_CLAUDE)
+        self.spy = self.base / 'spy.log'
+        os.environ['SPY_LOG'] = str(self.spy)
+        # The parent may be a Claude Code session with connectors on and a bridge of its own.
+        os.environ.update({self.SWITCH: 'true', 'CLAUDE_CODE_BRIDGE_SESSION_ID': 'parent-bridge',
+                           'CLAUDE_CODE_SESSION_ID': 'parent', 'CLAUDE_CODE_MESSAGING_TOKEN': 'parent-token'})
+        self.trust()
+
+    def launched(self):
+        """Run every tab's command the fake zellij was given since the last call; return each
+        started claude's argv and environment, by role."""
+        seen = {}
+        done = self.__dict__.setdefault('done', set())
+        for tab in [t for s in self.zstate()['sessions'].values() for t in s['tabs'] if t.get('command')]:
+            command = tab['command']
+            role, launch = command[command.index('_run') + 1], command[command.index('_run') + 2]
+            if launch in done:
+                continue
+            done.add(launch)
+            self.spy.write_text('')
+            out = subprocess.run(command, capture_output=True, text=True, timeout=60)
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+            [started] = [json.loads(line) for line in self.spy.read_text().splitlines()]
+            seen[role] = started
+        return seen
+
+    def flags(self, argv):
+        value = argv[argv.index('--settings') + 1] if '--settings' in argv else '{}'
+        return json.loads(Path(value).read_text() if value.startswith('/') else value)
+
+    def off(self, started):
+        """Both layers: the variable in the environment, and the flag setting, which a settings file's
+        env block cannot undo."""
+        return (started['env'].get(self.SWITCH) == 'false'
+                and self.flags(started['argv']).get('disableClaudeAiConnectors') is True)
+
+    def test_off_every_started_session_runs_without_connectors(self):
+        self.write_settings(pm_sessions='two', pm_connectors='off')
+        self.start()
+        seen = self.launched()
+        self.assertEqual(sorted(seen), ['management', 'work'])
+        for role, started in seen.items():
+            self.assertTrue(self.off(started), '%s started with %s=%r' % (role, self.SWITCH, started['env'].get(self.SWITCH)))
+            for key in ('CLAUDE_CODE_BRIDGE_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_MESSAGING_TOKEN'):
+                self.assertNotIn(key, started['env'], role)
+            self.assertIs(self.record(role)['connectors'], False)
+
+    def test_off_holds_when_a_session_is_started_again(self):
+        # A switch-over or a wake brings a session back through squad start: replaced, resumed,
+        # in the background as the conductor runs it. Each start carries the switch again.
+        self.write_settings(pm_sessions='two', pm_connectors='off')
+        self.start()
+        self.launched()
+        for role in ('work', 'management'):
+            record = self.record(role)
+            record.update(pid=DEAD_PID, pid_started='1', hook_seen_at=2.0)
+            pm.atomic(self.directory() / (role + '.json'), record)
+        self.start(background=True)
+        seen = self.launched()
+        self.assertEqual(sorted(seen), ['management', 'work'])
+        for role, started in seen.items():
+            self.assertIn('--resume', started['argv'], role)
+            self.assertTrue(self.off(started), role)
+
+    def test_work_off_keeps_the_management_sessions_connectors(self):
+        self.write_settings(pm_sessions='two', pm_connectors='work-off')
+        self.start()
+        seen = self.launched()
+        self.assertTrue(self.off(seen['work']))
+        # Left as the user's own environment says, not forced either way.
+        self.assertEqual(seen['management']['env'].get(self.SWITCH), 'true')
+        self.assertNotIn('disableClaudeAiConnectors', self.flags(seen['management']['argv']))
+
+    def test_the_single_session_follows_the_work_session(self):
+        for value in ('work-off', 'off'):
+            with self.subTest(value):
+                self.write_settings(pm_connectors=value)
+                self.start()
+                seen = self.launched()
+                self.assertEqual(list(seen), ['single'])
+                self.assertTrue(self.off(seen['single']))
+                record = self.record('single')
+                record.update(pid=DEAD_PID, pid_started='1')
+                pm.atomic(self.directory() / 'single.json', record)
+
+    def test_the_default_changes_nothing(self):
+        self.start()
+        seen = self.launched()
+        for role, started in seen.items():
+            self.assertEqual(started['env'].get(self.SWITCH), 'true', role)
+            self.assertNotIn('disableClaudeAiConnectors', self.flags(started['argv']), role)
+            self.assertIs(self.record(role)['connectors'], True)
+
+    def test_dry_run_shows_the_switch(self):
+        self.write_settings(pm_sessions='two', pm_connectors='work-off')
+        plan = {r['role']: r['env']['set'] for r in self.start(dry_run=True)['roles']}
+        self.assertEqual(plan['work'].get(self.SWITCH), 'false')
+        self.assertNotIn(self.SWITCH, plan['management'])
+
+    def test_another_value_is_refused_before_anything_starts(self):
+        self.write_settings(pm_sessions='two', pm_connectors='maybe')
+        with self.assertRaisesRegex(ValueError, 'pm_connectors must be on, work-off or off, not maybe'):
+            self.start()
+        self.assertEqual(self.calls(), [])
+
+
 class AutoModeOffer(Fixture):
     """Claude Code offers once to make auto mode the default when the user's settings name another
     default mode and no other settings source names one. Every launched session's flag settings name

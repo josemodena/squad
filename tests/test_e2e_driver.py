@@ -81,6 +81,13 @@ class Settings(unittest.TestCase):
         self.assertEqual(self.d.project_settings({'E2E_DISABLE_PLUGINS': 'one@market, two@other'}),
                          {'enabledPlugins': {'one@market': False, 'two@other': False}})
 
+    def test_a_process_environment_is_read_from_proc(self):
+        child = subprocess.Popen(['sleep', '30'], env={'ENABLE_CLAUDEAI_MCP_SERVERS': 'false', 'PATH': '/usr/bin:/bin'})
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.assertEqual(self.d.process_env(child.pid).get('ENABLE_CLAUDEAI_MCP_SERVERS'), 'false')
+        self.assertEqual(self.d.process_env(None), {})
+
     def test_stop_is_settled_when_status_shows_no_role_live(self):
         live = 'work: tab w, name p-work, live, idle, last turn none, relay nothing unacked, Remote Control off'
         dead = live.replace(', live,', ', dead,')
@@ -116,12 +123,13 @@ def quiet_plan():
     """A dry-run plan of squad start with both sessions quiet, in the launcher's own shape."""
     return {'roles': [
         {'role': 'work', 'argv': ['claude', '-n', 'e2e-abcdef-work', '--settings', json.dumps(
-            {'crossSessionInbound': 'accept', 'remoteControlAtStartup': False, 'agentPushNotifEnabled': False}),
-            'prompt']},
+            {'crossSessionInbound': 'accept', 'remoteControlAtStartup': False, 'agentPushNotifEnabled': False,
+             'disableClaudeAiConnectors': True}),
+            'prompt'], 'env': {'set': {'ENABLE_CLAUDEAI_MCP_SERVERS': 'false'}}},
         {'role': 'management', 'argv': ['claude', '-n', 'e2e-abcdef-board', '--settings', '/x/management-settings.json',
-                                        'Greet']}],
+                                        'Greet'], 'env': {'set': {'ENABLE_CLAUDEAI_MCP_SERVERS': 'false'}}}],
         'management_settings': {'crossSessionInbound': 'accept', 'remoteControlAtStartup': False,
-                                'agentPushNotifEnabled': False}}
+                                'agentPushNotifEnabled': False, 'disableClaudeAiConnectors': True}}
 
 
 class Refusal(unittest.TestCase):
@@ -148,6 +156,14 @@ class Refusal(unittest.TestCase):
                                                                            'remoteControlAtStartup': False})),
             'work without settings': lambda p: work(p).__delitem__(slice(3, 5)),
             'no management settings shown': lambda p: p.pop('management_settings'),
+            'work keeps the connectors': lambda p: p['roles'][0]['env']['set'].pop('ENABLE_CLAUDEAI_MCP_SERVERS'),
+            'management keeps the connectors': lambda p: p['roles'][1]['env']['set'].update(
+                ENABLE_CLAUDEAI_MCP_SERVERS='true'),
+            'no environment shown': lambda p: p['roles'][0].pop('env'),
+            'work flag settings keep the connectors': lambda p: work(p).__setitem__(4, json.dumps(
+                {'crossSessionInbound': 'accept', 'remoteControlAtStartup': False, 'agentPushNotifEnabled': False})),
+            'management flag settings keep the connectors': lambda p: p['management_settings'].pop(
+                'disableClaudeAiConnectors'),
             'no session': lambda p: p.__setitem__('roles', []),
         }
         for what, edit in cases.items():
@@ -164,8 +180,8 @@ class Refusal(unittest.TestCase):
             with patch.object(self.d, 'managed_settings', return_value=None):
                 self.d.guard(run)
             text = (run.dir / 'run.log').read_text()
-            self.assertIn('no session carries Remote Control or push', text)
-            for key in ('pm_remote_control', 'pm_push'):
+            self.assertIn('no session carries Remote Control, push or connectors', text)
+            for key in ('pm_remote_control', 'pm_push', 'pm_connectors'):
                 with self.assertRaises(ValueError):
                     run.set_setting(key, 'on')
             # The same settings turned on are refused before any launch.
@@ -175,6 +191,12 @@ class Refusal(unittest.TestCase):
                 self.d.guard(run)
             self.assertEqual(raised.exception.code, 2)
             self.assertIn('REFUSED: work does not turn push off', (run.dir / 'run.log').read_text())
+            path.write_text(path.read_text().replace('pm_push: on', 'pm_push: off').replace(
+                'pm_connectors: off', 'pm_connectors: work-off'))
+            with patch.object(self.d, 'managed_settings', return_value=None), self.assertRaises(SystemExit):
+                self.d.guard(run)
+            self.assertIn('REFUSED: management would start with the account\'s connectors',
+                          (run.dir / 'run.log').read_text())
 
 
 OFFER = textwrap.dedent("""\
@@ -227,7 +249,7 @@ class AutoModeOffer(unittest.TestCase):
             run.setup()
             with patch.object(self.d, 'managed_settings', return_value=None):
                 self.d.guard(run)
-            self.assertIn('no session carries Remote Control or push', (run.dir / 'run.log').read_text())
+            self.assertIn('no session carries Remote Control, push or connectors', (run.dir / 'run.log').read_text())
 
     def test_the_offer_is_never_answered_and_stops_the_run(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -271,7 +293,7 @@ class AutoModeOffer(unittest.TestCase):
             (run.project / '.claude/settings.json').write_text(json.dumps({'permissions': {'defaultMode': 'default'}}))
             with patch.object(self.d, 'managed_settings', return_value=None):
                 self.d.guard(run)
-            self.assertIn('no session carries Remote Control or push', (run.dir / 'run.log').read_text())
+            self.assertIn('no session carries Remote Control, push or connectors', (run.dir / 'run.log').read_text())
 
     def test_a_named_session_at_rest_reads_idle(self):
         # Claude Code draws a session's -n name in the input box's top rule.
@@ -296,13 +318,15 @@ class AutoModeOffer(unittest.TestCase):
 
 
 class ScratchSettings(unittest.TestCase):
-    def test_both_projects_carry_remote_control_and_push_off_in_local_settings(self):
+    def test_both_projects_carry_remote_control_push_connectors_and_tools_off_in_local_settings(self):
         d = driver()
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'HOME': tmp}):
             run = d.Run(Path(tmp) / 'e2e', keep=False)
             run.setup()
             local = json.loads((run.project / '.claude/settings.local.json').read_text())
-            self.assertEqual(local, {'remoteControlAtStartup': False, 'agentPushNotifEnabled': False})
+            self.assertEqual(local, {'remoteControlAtStartup': False, 'agentPushNotifEnabled': False,
+                                     'disableClaudeAiConnectors': True,
+                                     'permissions': {'deny': ['PushNotification', 'RemoteTrigger']}})
         text = (ROOT / 'tests/e2e/two_sessions.py').read_text()
         self.assertGreaterEqual(text.count('write_quiet_local('), 3)  # defined once, used by both projects
 

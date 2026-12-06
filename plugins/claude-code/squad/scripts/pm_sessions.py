@@ -43,7 +43,12 @@ CLAUDE_FLOOR = (2, 1, 236)
 ACCEPT = json.dumps({'crossSessionInbound': 'accept'})
 # Managed settings rank above every other source, flag settings included.
 MANAGED = Path('/etc/claude-code/managed-settings.json')
-STRIP = ('CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_PROJECT_DIR')
+# The parent session's identity, bridge and messaging channel never reach a launched session.
+STRIP = ('CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_PROJECT_DIR',
+         'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_CODE_CHILD_NOTES_DIR', 'CLAUDE_PID')
+STRIP_PREFIXES = ('SQUAD_', 'CLAUDE_CODE_MESSAGING_', 'CLAUDE_CODE_BRIDGE_')
+# Claude Code's documented switch: false stops it fetching the account's claude.ai connectors.
+CONNECTORS = 'ENABLE_CLAUDEAI_MCP_SERVERS'
 GREETING = 'Greet the Decider in one ANSWER line and say the work runs in the other tab.'
 TRUST_HINT = ("First run in a folder: Claude Code asks whether you trust it. "
               "Choose 'Yes, I trust this folder' (the default answer is No).")
@@ -74,6 +79,19 @@ def switch(config, key):
     if value not in ('on', 'off'):
         raise ValueError('%s must be on or off, not %s' % (key, value))
     return value == 'on'
+
+
+def connectors(config):
+    """pm_connectors: on (the default), work-off (the work or single session starts without the
+    account's claude.ai connectors) or off (every launched session does)."""
+    value = str(config.get('pm_connectors') or 'on').strip().lower()
+    if value not in ('on', 'work-off', 'off'):
+        raise ValueError('pm_connectors must be on, work-off or off, not %s' % value)
+    return value
+
+
+def connectors_on(value, role):
+    return value == 'on' or (value == 'work-off' and role == 'management')
 
 
 def names(config):
@@ -227,6 +245,10 @@ def forced_off(record):
         out['remoteControlAtStartup'] = False
     if record.get('pm_push') == 'off':
         out['agentPushNotifEnabled'] = False
+    # The first layer: true in any settings source wins, so a settings file's env block that names
+    # ENABLE_CLAUDEAI_MCP_SERVERS cannot turn the connectors back on. The variable is the second layer.
+    if record.get('connectors') is False:
+        out['disableClaudeAiConnectors'] = True
     return out
 
 
@@ -271,6 +293,7 @@ def new_record(config, role, session, resume_id, topic):
     model, effort = model_config(config, 'claude-code')
     two = role != 'single'
     remote, push = switch(config, 'pm_remote_control'), switch(config, 'pm_push')
+    reach = connectors(config)
     mode, came_from = launch_mode(config, role, project_of(config))
     record = {'schema': SCHEMA, 'role': role, 'launch_id': uuid.uuid4().hex,
               'session_id': resume_id or str(uuid.uuid4()), 'resume': bool(resume_id),
@@ -284,6 +307,7 @@ def new_record(config, role, session, resume_id, topic):
               'permission_mode': mode, 'permission_mode_from': came_from,
               'remote_control': role == 'management' and remote, 'push': role == 'management' and push,
               'pm_remote_control': 'on' if remote else 'off', 'pm_push': 'on' if push else 'off',
+              'pm_connectors': reach, 'connectors': connectors_on(reach, role),
               'settings_file': None,
               'role_file': str(directory / (role + '.md')) if two else None,
               'wait_for': str(directory / 'management.json') if role == 'work' else None}
@@ -315,8 +339,9 @@ def argv(record):
 
 
 def environment(record, base):
-    env = {k: v for k, v in base.items()
-           if not k.startswith(('SQUAD_', 'CLAUDE_CODE_MESSAGING_')) and k not in STRIP}
+    env = {k: v for k, v in base.items() if not k.startswith(STRIP_PREFIXES) and k not in STRIP}
+    if record.get('connectors') is False:
+        env[CONNECTORS] = 'false'
     env.update(SQUAD_PM_ROLE=record['role'], SQUAD_PM_LAUNCH=record['launch_id'],
                SQUAD_SETTINGS=record['squad_settings'], SQUAD_PROJECT_DIR=record['project'],
                SQUAD_RUNTIME_DIR=record['runtime_dir'])
@@ -821,7 +846,7 @@ def dry_plan(config, roles, session, topic):
         env = environment(record, {})
         out.append({'role': role, 'tab': record['tab'], 'name': record['name'],
                     'action': 'keep' if live(old) else 'open or replace', 'resume': record['resume'],
-                    'argv': argv(record), 'env': {'set': env, 'unset': list(STRIP) + ['CLAUDE_CODE_MESSAGING_*', 'SQUAD_*']}})
+                    'argv': argv(record), 'env': {'set': env, 'unset': list(STRIP) + [p + '*' for p in STRIP_PREFIXES]}})
     plan = {'action': 'dry-run', 'mode': mode(config), 'zellij_session': session, 'order': roles, 'roles': out}
     if 'management' in roles:
         record = new_record(config, 'management', session, None, topic)
@@ -834,6 +859,7 @@ def start(config, role='both', topic='delivery', background=False, repair=False,
     model_config(config, 'claude-code')
     for key in ('pm_remote_control', 'pm_push'):
         switch(config, key)
+    connectors(config)
     session = choose_session(config)
     if dry_run:
         return dry_plan(config, roles, session, topic)
