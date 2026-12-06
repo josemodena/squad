@@ -51,12 +51,20 @@ accounts. Know what that allows before you start one.
   before `squad start`. With push off, alerts become comments on the sprint
   issue instead (on a public repository only if you also set
   `alert_public_repository: allow`, because the comment is public).
-- **They carry your connectors.** Launched sessions load whatever your Claude
-  account and settings connect: claude.ai connectors and MCP servers, for
-  example mail, a calendar or file storage. Squad adds none and removes none.
-  Before the first `squad start`, type `/mcp` in Claude Code to see what is
-  connected, and turn off what the agents should not touch with Claude Code's
-  own controls.
+- **They carry your connectors unless you say otherwise.** By default
+  launched sessions load whatever your Claude account and settings connect:
+  claude.ai connectors and MCP servers, for example mail, a calendar or file
+  storage. Squad adds none. To keep the agents away from the connectors on
+  your claude.ai account, write `pm_connectors: work-off` in
+  `.claude/squad.local.md` before `squad start`: the work session, where the
+  agents run, then starts without them, and so do its subagents. With
+  `pm_connectors: off` the management session starts without them too. This
+  applies to every start, including a restart by `squad start` or the
+  conductor, and leaves your other Claude Code sessions as they are.
+  `squad status` and `squad doctor` show it. MCP servers you added yourself
+  are not claude.ai connectors and still load: type `/mcp` in Claude Code to
+  see what is connected, and turn off what the agents should not touch with
+  Claude Code's own controls.
 
 ## 1. Sign in to GitHub (2 minutes)
 

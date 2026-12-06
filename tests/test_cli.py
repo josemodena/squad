@@ -302,6 +302,28 @@ class TheProjectManagerSessions(unittest.TestCase):
         self.assertTrue(push.startswith('FAIL') and 'on or off, not perhaps' in push, push)
         self.assertNotIn('Traceback', result.stderr)
 
+    def test_status_shows_the_connectors(self):
+        self.role('work', True, 5, connectors=False)
+        self.role('management', True, 6)
+        lines = self.squad('status').stderr.splitlines()
+        self.assertIn('connectors off', next(line for line in lines if line.startswith('work:')))
+        # A record from before pm_connectors started with the account's connectors.
+        self.assertIn('connectors on', next(line for line in lines if line.startswith('management:')))
+
+    def test_doctor_shows_the_connectors(self):
+        [line], _ = self.doctor_lines('connectors')
+        self.assertTrue(line.startswith('NOTE') and 'pm_connectors: on' in line, line)
+        self.settings('two', 'pm_connectors: work-off\n')
+        [line], _ = self.doctor_lines('connectors')
+        self.assertTrue(line.startswith('OK') and 'the work session' in line and 'pm_connectors: work-off' in line, line)
+        self.settings('two', 'pm_connectors: off\n')
+        [line], _ = self.doctor_lines('connectors')
+        self.assertTrue(line.startswith('OK') and 'every launched session' in line, line)
+        self.settings('two', 'pm_connectors: perhaps\n')
+        [line], result = self.doctor_lines('pm_connectors')
+        self.assertTrue(line.startswith('FAIL') and 'not perhaps' in line, line)
+        self.assertNotIn('Traceback', result.stderr)
+
     def test_doctor_with_one_session_says_the_users_own_startup_setting_still_applies(self):
         self.settings('one', 'pm_remote_control: on\npm_push: on\n')
         [remote], _ = self.doctor_lines('Remote Control')

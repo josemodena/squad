@@ -101,11 +101,22 @@ class Meetings(MeetingFixture):
             m.update(self.config,'codex','planning','complete',self.notes())
     def test_runner_pins_environment_and_keeps_interruption(self):
         m.launch(self.config,'codex','planning');r=self.record()
-        with patch.dict(os.environ,{'SQUAD_SETTINGS':'wrong','CLAUDECODE':'1','CODEX_THREAD_ID':'parent'}),patch.object(m.subprocess,'call',return_value=1) as call:
+        with patch.dict(os.environ,{'SQUAD_SETTINGS':'wrong','CLAUDECODE':'1','CODEX_THREAD_ID':'parent','CLAUDE_CODE_MESSAGING_SOCKET':'/x','CLAUDE_CODE_BRIDGE_SESSION_ID':'b'}),patch.object(m.subprocess,'call',return_value=1) as call:
             self.assertEqual(m.run_meeting(r['record_path']),1)
         env=call.call_args.kwargs['env'];self.assertEqual(env['SQUAD_SETTINGS'],self.config['settings_file'])
         self.assertNotIn('CODEX_THREAD_ID',env);self.assertNotIn('CLAUDECODE',env)
+        self.assertNotIn('CLAUDE_CODE_MESSAGING_SOCKET',env);self.assertNotIn('CLAUDE_CODE_BRIDGE_SESSION_ID',env)
         self.assertEqual(self.record()['status'],'interrupted')
+    def test_claude_meeting_starts_without_connectors_when_set(self):
+        for value, expected in (('off', 'false'), ('work-off', None), (None, None)):
+            with self.subTest(value):
+                self.config['pm_connectors'] = value
+                r = m.launch(self.config, 'claude-code', 'pm')
+                with patch.dict(os.environ, {'ENABLE_CLAUDEAI_MCP_SERVERS': ''}), \
+                        patch.object(m.subprocess, 'call', return_value=0) as call:
+                    m.run_meeting(r['record_path'])
+                self.assertEqual(call.call_args.kwargs['env'].get('ENABLE_CLAUDEAI_MCP_SERVERS') or None, expected)
+                m.update(self.config, 'claude-code', 'pm', 'complete', self.notes())
     def test_hook_binds_native_session_id(self):
         m.launch(self.config,'codex','planning');r=self.record()
         sid='12345678-1234-4234-8234-123456789abc'

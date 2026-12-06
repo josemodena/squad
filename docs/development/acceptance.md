@@ -83,9 +83,14 @@ working day: the daily STATUS ask fires on working days only, so on another
 day check 5 is not reached and the run fails.
 Remote Control and push notifications are always off (`pm_remote_control: off`,
 `pm_push: off`), so a run registers nothing on the account and sends nothing
-to a phone; it reads `squad start --dry-run` first and refuses to launch if
-either session's command line or flag settings would carry either, or if the
-managed settings turn either on. On every exit (a failed check, Ctrl-C, TERM,
+to a phone. Both sessions start without the account's claude.ai connectors
+(`pm_connectors: off`), and the scratch projects' local settings turn the
+connectors off again and deny the `PushNotification` and `RemoteTrigger`
+tools. The run reads `squad start --dry-run` first and refuses to launch if
+either session's command line, flag settings or environment would carry
+Remote Control, push or the connectors, or if the managed settings turn
+Remote Control or push on. Check 1 then reads each running Claude Code
+process's own environment for `ENABLE_CLAUDEAI_MCP_SERVERS=false`. On every exit (a failed check, Ctrl-C, TERM,
 HUP) it kills its zellij sessions and its Claude Code processes (the recorded
 pids, each only once its command line shows the run's own session name) and
 deletes its folder and transcripts; `--keep` keeps the files, never the

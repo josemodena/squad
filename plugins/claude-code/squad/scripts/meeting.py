@@ -168,12 +168,15 @@ def run_meeting(path):
     env = os.environ.copy()
     # A Zellij server can retain another project's environment. Pin this meeting.
     for key in list(env):
-        if key.startswith('SQUAD_') or key in ('CLAUDECODE','CLAUDE_CODE_ENTRYPOINT','CLAUDE_PROJECT_DIR','CODEX_THREAD_ID','CODEX_PROJECT_DIR'):
+        if key.startswith(('SQUAD_','CLAUDE_CODE_MESSAGING_','CLAUDE_CODE_BRIDGE_')) or key in ('CLAUDECODE','CLAUDE_CODE_ENTRYPOINT','CLAUDE_PROJECT_DIR','CODEX_THREAD_ID','CODEX_PROJECT_DIR'):
             env.pop(key,None)
     env.update({'SQUAD_SETTINGS':record['settings_file'], 'SQUAD_PROJECT_DIR':record['project'],
                 'SQUAD_MEETING_ID':record['id'], 'SQUAD_MEETING_RECORD':str(path),
                 'SQUAD_HARNESS':record['harness'],
                 'SQUAD_RUNTIME_DIR':str(root(record['config']))})
+    # Claude Code: pm_connectors off starts this conversation without the account's claude.ai connectors.
+    if record['harness']=='claude-code' and str(record['config'].get('pm_connectors') or '').strip().lower()=='off':
+        env['ENABLE_CLAUDEAI_MCP_SERVERS']='false'
     try:
         code = subprocess.call(harness_argv(record), cwd=record['project'], env=env)
     except OSError as exc:

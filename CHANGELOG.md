@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+Claude Code, sessions without the account's connectors:
+
+- New setting `pm_connectors`: `on` (default, as before), `work-off` or `off`.
+  With `work-off` the work session (or the single session) starts with
+  `ENABLE_CLAUDEAI_MCP_SERVERS=false`, so it and its subagents run without the
+  claude.ai connectors on your account; with `off` the management session and a
+  `meeting.sh start pm` conversation do too. It holds for every start: a first
+  start, a replaced or resumed session, and the conductor's restart. Nothing is
+  written to a shared settings file, so other sessions keep their connectors.
+  `squad status` and `squad doctor` show it; another value is refused.
+- Launched sessions no longer inherit the starting session's identity, bridge or
+  messaging variables (`CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_BRIDGE_*`,
+  `CLAUDE_PID` and similar).
+- The end-to-end run starts both sessions with `pm_connectors: off`, refuses to
+  launch unless the dry run shows the switch for both, denies `PushNotification`
+  and `RemoteTrigger` in its scratch projects, and checks the running processes'
+  own environment.
+
 Claude Code, the switch to two conversations:
 
 - The unsaved-work warning at a turn's end goes to the work session only; the
