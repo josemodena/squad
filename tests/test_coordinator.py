@@ -7,9 +7,11 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'shared/runtime'))
+sys.path.append(str(Path(__file__).resolve().parents[1]/'plugins/claude-code/squad/scripts'))
 import coordinator as c
 import knowledge
 import meeting
+import pm_sessions
 import squad_runtime as r
 
 
@@ -82,11 +84,11 @@ class Coordinator(unittest.TestCase):
         with self.assertRaises(ValueError):knowledge.pm_source({**self.config,'project_dir':str(self.base/'other')},session='native-pm')
         self.saved(role='administrator')
         with self.assertRaises(ValueError):knowledge.pm_source(self.config,session='native-pm')
-    def test_claude_start_and_recovery_share_one_record(self):
-        with patch.object(meeting,'launch',return_value={}) as launch:
-            c.launch(self.config,'claude-code','retro')
-        self.assertEqual(launch.call_args.args[2],'pm')
-        self.assertEqual(launch.call_args.args[0]['pm_topic'],'retro')
+    def test_claude_start_goes_through_the_launcher_not_meeting(self):
+        with patch.object(pm_sessions,'start',return_value={}) as start,\
+             patch.object(meeting,'launch',side_effect=AssertionError('meeting.py launched the PM')):
+            c.launch(self.config,'claude-code','retro',background=True,repair=True,role='work')
+        self.assertEqual(start.call_args.kwargs,{'role':'work','topic':'retro','background':True,'repair':True,'dry_run':False})
     def test_attached_terminal_does_not_inherit_another_projects_state(self):
         self.saved();c.launch(self.config,'codex')
         with patch.dict(os.environ,{'SQUAD_RUNTIME_DIR':'wrong-project','CODEX_THREAD_ID':'parent'}),patch.object(c.subprocess,'call',return_value=0) as run:

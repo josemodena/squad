@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SessionEnd: reset the tab to zellij's default name.
+# SessionEnd: reset this pane's own tab to zellij's default name.
 #
 # session-start.sh renames the tab to the conductor's tab name, which is how
 # the conductor knows a session is alive. `undo-rename-tab` resets the tab to
@@ -18,7 +18,8 @@ set -uo pipefail
 [ -t 0 ] || timeout 5 cat >/dev/null 2>&1 || true
 
 # A meeting neither renames the Administrator tab nor posts its handover/commits its files.
-if [ -n "${SQUAD_MEETING_ID:-}" ]; then
+# A role squad start launched never renamed its tab, so there is nothing to undo.
+if [ -n "${SQUAD_MEETING_ID:-}" ] || [ -n "${SQUAD_PM_ROLE:-}" ]; then
   :
   exit 0
 fi
@@ -36,5 +37,8 @@ for candidate in "${SQUAD_SETTINGS:-}" "${CLAUDE_PROJECT_DIR:-}/.claude/squad.lo
 done
 [ -n "$settings" ] || exit 0
 
-zellij action undo-rename-tab >/dev/null 2>&1 || true
+# This pane's own tab, by its id: never the tab the Decider is looking at.
+# With pm_sessions two nothing was renamed, so nothing is undone.
+SCRIPTS="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}/scripts"
+SQUAD_SETTINGS="$settings" timeout 10 python3 "$SCRIPTS/pm_sessions.py" _end </dev/null >/dev/null 2>&1 || true
 exit 0

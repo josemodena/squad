@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Squad housekeeping. Prune worktrees, delete branches already merged into
-# main, clear the scratch directories of branches that no longer exist, prune
-# the Docker build cache and anonymous dangling volumes, list old transcripts
-# with their size, and report what disk is left.
+# main, clear the scratch directories of branches that no longer exist, remove
+# the state board chat left once it is 30 days old, prune the Docker build cache and
+# anonymous dangling volumes, list old transcripts with their size, and report
+# what disk is left.
 #
 #   bash scripts/housekeeping.sh --dry-run    what would go, nothing deleted
 #   bash scripts/housekeeping.sh              the same, and it goes
@@ -245,6 +246,26 @@ else
 $dangling
 EOL
   [ -n "$dangling" ] || printf '  no dangling volumes\n'
+fi
+
+# --- 3c. the state board chat left -----------------------------------------
+
+# Board chat is retired; 0.9.x kept its work log under <scratch_root>/board-chat.
+# The folder goes 30 days after anything in it was last written, so a log read
+# back after the upgrade is still there for a month.
+board_state="$SCRATCH_ROOT/board-chat"
+squad_say "State board chat left under $board_state"
+if [ ! -d "$board_state" ]; then
+  printf '  none\n'
+elif [ -n "$(find "$board_state" -newermt '30 days ago' -print -quit 2>/dev/null)" ]; then
+  printf '  kept: written in the last 30 days; it goes 30 days after the last write\n'
+elif [ "$DRY_RUN" -eq 1 ]; then
+  printf '  would remove %s (%s)\n' "$board_state" "$(du -sh "$board_state" 2>/dev/null | cut -f1)"
+elif chmod -R u+w "$board_state" 2>/dev/null; rm -rf "$board_state" 2>/dev/null; then
+  printf '  removed %s\n' "$board_state"
+else
+  FAILED=$((FAILED + 1))
+  printf '  could not remove %s\n' "$board_state"
 fi
 
 # --- 4. old transcripts, listed and never deleted ---------------------------

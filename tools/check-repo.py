@@ -38,6 +38,17 @@ for marketplace, harness, manifest in marketplaces:
                 path = re.search(r'\$\{(?:CLAUDE_)?PLUGIN_ROOT\}/([^\s]+)', hook['command'])
                 check(bool(path and (plugin/path[1]).is_file()), str(plugin)+': missing hook target')
 
+# The labelled-message rule (Claude Code) is one text, the management role file,
+# passed whole as part of that session's system prompt: it defines every label.
+LABELS = ('DECISION', 'WARNING', 'DONE', 'STATUS', 'ANSWER')
+claude = ROOT/'plugins/claude-code/squad'
+rule = claude/'docs/roles/pm-management.md'
+check(rule.is_file(), 'missing '+str(rule.relative_to(ROOT)))
+if rule.is_file():
+    text = rule.read_text()
+    for label in LABELS:
+        check(re.search(r'(?m)^'+label+r'\b', text) is not None, str(rule.relative_to(ROOT))+': no form for '+label)
+
 names = subprocess.check_output(['git','ls-files','--cached','--others','--exclude-standard','-z'],cwd=ROOT).decode().split('\0')
 files = [ROOT/n for n in sorted(set(names)) if n and (ROOT/n).is_file()]
 # Deliberately generic: never bake a private project/person name into a public test.
@@ -46,6 +57,16 @@ patterns = {
     'credential-shaped token': re.compile(r'gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|sk-(?:proj-)?[A-Za-z0-9_-]{40,}'),
     'private key': re.compile('-----BEGIN ' + r'(?:RSA |OPENSSH |EC )?PRIVATE KEY-----'),
 }
+# Board chat is retired. Its files, commands and settings are named only where
+# history is kept (the changelog, release notes) or where an old project is
+# told they are gone (the migration notice, its doctor note and their tests).
+RETIRED = re.compile(r'board-(?:chat|display|prompt|stop|failure|precompact|session)\.sh|lib/board\.sh|'
+                     r'docs/board-chat\.md|guides/board-chat\.md|squad board-chat|\bboard-chat (?:on|off|status)\b|MessageDisplay|squad log\b|'
+                     r'board_chat|board_log_days|SQUAD_BOARD_(?:STATE|CHAT|LOG_DAYS|STATUS_TIME|QUIET_DAYS)|test_board_(?:chat|finish|harness|hide_and_log|session|stop)')
+RETIRED_ALLOWED = {'CHANGELOG.md', 'tools/check-repo.py', 'docs/guides/migration.md', 'bin/squad',
+                   'plugins/claude-code/squad/scripts/pm_sessions.py', 'plugins/claude-code/squad/hooks/scripts/session-start.sh',
+                   'plugins/claude-code/squad/scripts/selftest.sh', 'tests/test_settings.py', 'tests/test_pm_role.py',
+                   'plugins/claude-code/squad/skills/init/SKILL.md'}
 for path in files:
     check(not path.is_symlink(), str(path.relative_to(ROOT))+': packaged symlink requires review')
     try:
@@ -56,6 +77,10 @@ for path in files:
     for label, pattern in patterns.items():
         if pattern.search(text):
             errors.append(str(path.relative_to(ROOT))+': '+label)
+    relative = str(path.relative_to(ROOT))
+    if relative not in RETIRED_ALLOWED and not relative.startswith('docs/releases/'):
+        found = RETIRED.search(text)
+        check(found is None, relative+': names '+(found[0] if found else '')+', which board chat took with it')
     if path.suffix != '.md':
         continue
     # Strip fenced code and inline code before examining literal Markdown links.

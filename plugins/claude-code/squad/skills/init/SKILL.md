@@ -55,12 +55,27 @@ questions, in order:
     `.squad/harness-version` and `.squad/harness-watchlist`, create both, and
     seed the watch list with what this project cares about. Leave them empty
     when the project does not want the review.
+13. **The Project Manager's sessions**: `pm_sessions: one` is the Project
+    Manager alone, in one tab. `two` adds a management session the Decider
+    talks to, which reports in the labelled messages of the
+    [management role](../../docs/roles/pm-management.md) while the work runs
+    in the other tab. Write `one` unless the Decider asks for two. When the
+    project already has a settings file, keep its value.
 
 ### 3. Write the settings file
 
 Copy `${CLAUDE_PLUGIN_ROOT}/skills/init/assets/squad.local.md` to
 `.claude/squad.local.md` in the project and replace every value with the
 answers. Keep the shape: a list stays a list. Put nothing secret in it.
+When re-running on a project that already has a settings file, keep its
+`pm_sessions` value. Leave out `board_chat` and `board_log_days`, which
+nothing reads any more, and write `board_status_time` and `board_quiet_days`
+as `status_time` and `quiet_days`.
+
+Writing this file changes the project's tree. Tell the person in one plain
+line: "`.claude/squad.local.md` changed; save it on a branch with a pull request
+(gitw.sh start, save, submit), or list it in .gitignore to keep it on this
+machine." Never leave it unsaved on main without saying so.
 
 Create the two release-review files named in step 12, if any: put the version
 currently installed in one, and one watch-list term per line in the other.

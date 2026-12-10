@@ -3,7 +3,7 @@
 Install the plugin from the squad marketplace and start a new thread after updates.
 Project settings live in `.codex/squad.local.md`. `$squad:init` configures the
 project. Run `squad start` in Zellij to open the main PM conversation, after the
-[one-time managed-session setup](meetings.md#setup). Planning, retrospectives and
+[one-time managed-session setup](#setup). Planning, retrospectives and
 delivery use this same Astra/high session. Loading a skill alone cannot change a
 model. Existing administrator/operate invocations only launch the proper PM.
 
@@ -16,6 +16,39 @@ an incompatible old thread requires an idle rollover.
 Native subagents carry ordinary work. The Project Manager handles each result as
 it arrives and uses native event waits. It stays available for independent work;
 it does not end a turn merely to wait for a child. See [the workflow](workflow.md).
+
+Codex keeps one Project Manager conversation. The two conversations of the
+Claude Code plugin, a management session that reports in labelled messages and a
+work session, are not available here; `pm_sessions` is ignored.
+
+## Setup
+
+Use an authenticated Codex and Zellij with support for an initial command after
+`action new-tab --` (tested with 0.44.3). Run `squad start` inside Zellij, or
+set `meeting_zellij_session` to an existing session. Prepare the managed-session
+services once:
+
+```bash
+squad --harness codex conductor install --no-enable
+```
+
+Start the exact `squad-app-server-gateway@INSTANCE.service` printed by the
+installer with `systemctl --user start`. This starts its backend too. Then run
+`squad start`. The services give interactive and recovery turns one shared owner.
+The timer remains optional; enable it only when you want unattended recovery.
+`--no-enable` does not disable a previously enabled timer.
+
+```bash
+squad --harness codex start planning
+squad --harness codex start retro
+squad start --dry-run
+```
+
+The topic helps initialise a new session. When a PM session already exists,
+Squad returns you to it. `squad session inspect` shows the exact managed thread
+and turn, and `squad start` attaches to it. The gateway prevents overlapping
+turn starts and preserves native model, effort and permission policy. An
+incompatible old session requires the [migration steps](pm-migration.md).
 
 ## External recovery
 
@@ -51,5 +84,5 @@ provider windows. Both it and dispatch apply persisted voluntary policy. An
 expired or stale reading requires refresh; it cannot prove a reset occurred.
 
 See [runtime commands](../reference/runtime.md), [migration](migration.md), and
-[feature comparison](../../README.md#features-and-support). Validation uses Python runtime tests, shell fixtures
+[feature comparison](../reference/features.md). Validation uses Python runtime tests, shell fixtures
 and Go App Server tests; fixture success is not a live subscription-exhaustion test.

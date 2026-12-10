@@ -15,6 +15,9 @@ HELP = '''Usage: squad [--harness codex|claude-code] [--project DIR] COMMAND [AR
 
 Start here:
   start [planning|retro|delivery] Open or focus your main Project Manager session
+  start ... --background          Claude Code: open without focusing or attaching
+  start ... --repair              Claude Code: close extra tabs of a role, then start
+  stop [--force]                  Claude Code: hold the conductor, close the PM tabs (resumable)
   doctor [--offline] [--recovery]  Check tools, configuration and GitHub login
   init check|apply|create-board   Inspect or provision project tracking
   board                          Show the GitHub Project board
@@ -22,7 +25,9 @@ Start here:
   board restore FILE [OPTIONS]   Preview restore; apply needs project ID and plan hash
   meeting start planning|retro   Compatibility alias for start
   meeting status pm              Inspect the Claude main PM record
-  status                         Show unfinished work and effective policy
+  relay add|sent|seen|ack|list   Claude Code: the relay between the two PM sessions
+  alert --text='TEXT' | --file F Claude Code: post an alert on the sprint issue
+  status                         Show unfinished work and effective policy (Claude Code: PM sessions too)
   ready                          Explain eligibility and owned blockers
   next [--fresh]                 Ordered continuation actions
   api-status                     Local API usage and shared cooldowns
@@ -118,8 +123,20 @@ def doctor(harness, args):
         match = re.match(r'go(\d+)\.(\d+)', version)
         result(bool(match and tuple(map(int, match.groups())) >= (1, 23)), 'Go >= 1.23')
     settings = os.environ.get('SQUAD_SETTINGS')
-    found = Path(settings).is_file() if settings else any((p / HARNESS_DIR[harness] / 'squad.local.md').is_file() for p in (Path.cwd(), *Path.cwd().parents))
+    paths = [Path(settings)] if settings else [p / HARNESS_DIR[harness] / 'squad.local.md' for p in (Path.cwd(), *Path.cwd().parents)]
+    found = next((p for p in paths if p.is_file()), None)
     print(('OK   ' if found else 'NEXT ') + 'project settings' + ('' if found else ': invoke the Squad init skill in your harness'))
+    if harness == 'claude-code' and found:
+        # The Project Manager's sessions: version floor, zellij, the two roles.
+        env = dict(os.environ, SQUAD_SETTINGS=str(found.resolve()))
+        script = ROOT / 'plugins/claude-code/squad/scripts/pm_cli.py'
+        checked = subprocess.run([sys.executable, str(script), 'doctor'], capture_output=True, text=True, env=env)
+        print(checked.stdout, end='')
+        if checked.returncode not in (0, 1):
+            result(False, 'Project Manager session checks: ' + (checked.stderr.strip() or 'they could not run'))
+        failed |= checked.returncode == 1
+    if harness == 'codex' and found and re.search(r'^pm_sessions[ \t]*:', found.read_text(), re.M):
+        print('NOTE pm_sessions is ignored with Codex: it keeps one managed Project Manager')
     if harness == 'claude-code':
         print('NOTE Claude quota needs a separate usage collector; see docs/reference/configuration.md')
     print('NOTE Model access, GitHub Project write permissions and live worker notifications need a project smoke test.')
@@ -163,8 +180,22 @@ def main():
         os.execvp('bash',['bash',str(scripts/'board-backup.sh'),*rest])
     targets = {'start': 'start.sh', 'init': 'init.sh', 'git': 'gitw.sh', 'handover': 'handover.sh',
                'runtime': 'runtime.sh', 'meeting': 'meeting.sh', 'blocker': 'blocker.sh', 'session': 'conductor-session.sh'}
+    if command == 'stop':
+        if harness != 'claude-code':
+            fail('squad stop is available only for Claude Code')
+        os.execvp(sys.executable, [sys.executable, str(scripts / 'pm_cli.py'), 'stop', *rest])
+    if command == 'status' and harness == 'claude-code':
+        # One line per Project Manager role, on stderr, so stdout stays the JSON summary.
+        lines = subprocess.run([sys.executable, str(scripts / 'pm_cli.py'), 'status-lines'],
+                               capture_output=True, text=True).stdout
+        print(lines, end='', file=sys.stderr, flush=True)
     if command == 'session' and harness != 'codex':
         fail('managed session commands are available only for Codex')
+    if command in ('relay', 'alert') and harness != 'claude-code':
+        fail(command + ' is available only for Claude Code')
+    if command in ('board-chat', 'log'):
+        fail(command + ' was retired with board chat: every Project Manager message shows now; '
+             'set pm_sessions: two for a management session that reports in labelled messages')
     if command == 'conductor':
         if not rest or rest[0] not in ('install', 'uninstall'):
             fail('use conductor install or conductor uninstall')

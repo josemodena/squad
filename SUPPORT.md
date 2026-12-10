@@ -1,6 +1,6 @@
 # Getting help
 
-Read the [quickstart](docs/getting-started/quickstart.md),
+Read [your first hour with Squad](docs/getting-started/first-hour.md),
 [requirements](docs/getting-started/requirements.md), and
 [troubleshooting guide](docs/guides/troubleshooting.md) first.
 

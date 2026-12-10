@@ -5,8 +5,9 @@
 - Native subagent delivery and model selection depend on the harness/account.
   Automated fixtures do not establish real-world quota-reset or disconnect
   behaviour. Run the live acceptance scenarios after harness upgrades.
-- Claude needs an external usage collector. There is no bundled automatic
-  subscription reader for Claude. Its recovery adapter has a ten-minute cadence,
+- Claude's usage reading comes from the bundled status line collector, which
+  writes only while a Claude Code session updates its status line; after a
+  quiet spell the reading is stale until a session works again. Its recovery adapter has a ten-minute cadence,
   one conductor per OS user, and no Codex-style native worker termination proof.
 - The Codex adapter depends on App Server APIs and Go. Interface changes can
   require updates. Managed session attachment is specific to that adapter.
@@ -29,6 +30,9 @@
   cannot reliably be attributed to overlapping jobs as separate exact costs.
 - Account-specific model aliases may be unavailable elsewhere. Configure models
   that your harness can actually select; do not silently replace an agreed model.
+- The management session's labels (Claude Code, `pm_sessions: two`) are a rule
+  in its role file, not a filter: nothing hides text, so a slip shows, and
+  relevance stays the model's judgement.
 
 Report reproducible issues with harness/version, operating system, a minimal
 configuration and redacted output. Do not upload real checkpoints or credentials.

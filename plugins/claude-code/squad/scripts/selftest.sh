@@ -416,12 +416,25 @@ fi
 # out or exits oddly blocks the compaction, so the hand-over is never skipped
 # silently (Claude Code 2.1.295). The Stop hook warns and never blocks, so it
 # stays fail-open; 2.1.295 does not block a stop on a failed hook anyway.
-got="$(jq -r '[.hooks.PreCompact[].hooks[].onFailure] | unique | join(",")' "$ROOT/hooks/hooks.json")"
+got="$(jq -r '[.hooks.PreCompact[].hooks[] | select(.command | test("/pre-compact[.]sh")) | .onFailure] | unique | join(",")' "$ROOT/hooks/hooks.json")"
 check_equal "hooks: PreCompact declares onFailure block" "$got" "block"
-for event in Stop SessionStart SessionEnd; do
+# Exactly this one: a second hook would change what the summary is told and
+# whether a failure blocks.
+got="$(jq -r '[.hooks.PreCompact[] | [.hooks[].command | sub(".*/"; "")] | join("+")] | join(" ")' "$ROOT/hooks/hooks.json")"
+check_equal "hooks: PreCompact runs exactly pre-compact.sh" "$got" "pre-compact.sh"
+# Board chat is retired: no hook of its remains, and no event only it used.
+got="$(jq -r '[.hooks[][].hooks[].command | select(test("/board-"))] | length' "$ROOT/hooks/hooks.json")"
+check_equal "hooks: no board chat hook remains" "$got" "0"
+got="$(jq -r '.hooks | has("MessageDisplay")' "$ROOT/hooks/hooks.json")"
+check_equal "hooks: no MessageDisplay entry remains" "$got" "false"
+for event in Stop StopFailure SessionStart SessionEnd; do
   got="$(jq -r --arg e "$event" '[.hooks[$e][].hooks[].onFailure // "none"] | unique | join(",")' "$ROOT/hooks/hooks.json")"
   check_equal "hooks: $event stays fail-open" "$got" "none"
 done
+# A failed turn runs StopFailure, not Stop: the activity record, for every
+# error kind.
+got="$(jq -r '[.hooks.StopFailure[] | (.matcher // "*") + ":" + ([.hooks[].command | sub(".*/"; "")] | join("+"))] | join(" ")' "$ROOT/hooks/hooks.json")"
+check_equal "hooks: StopFailure runs exactly activity.sh" "$got" "*:activity.sh"
 
 # --- 7b. the conductor ------------------------------------------------------
 
@@ -434,6 +447,10 @@ printf 'zellij %s\n' "$*" >> "$FAKE_ZELLIJ_LOG"
 args="$*"
 case "$args" in
   *"new-tab --help"*) printf "INITIAL_COMMAND\n" ;;
+  # The Project Manager launcher reads panes and clients and gets a tab id back.
+  *"list-panes --json"*) printf '[]\n' ;;
+  *"list-clients"*) printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n' ;;
+  *"action new-tab "*) printf '7\n' ;;
   *"list-sessions"*)
     if [ -n "${FAKE_ZELLIJ_LIST_FAILS:-}" ]; then
       printf '%s' "${FAKE_ZELLIJ_LIST_OUTPUT:-}"
@@ -451,7 +468,7 @@ esac
 exit 0
 FAKE
 chmod +x "$WORK/bin/zellij"
-printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/claude"
+printf '#!/bin/sh\n[ "${1:-}" != --version ] || echo "2.1.336 (Claude Code)"\nexit 0\n' > "$WORK/bin/claude"
 chmod +x "$WORK/bin/claude"
 
 export FAKE_ZELLIJ_LOG="$WORK/zellij.log"
@@ -461,7 +478,7 @@ mkdir -p "$CONDUCTOR_STATE"
 
 conductor() {
   # Each fixture simulates a new terminal session after prior work ended.
-  rm -rf "$CONDUCTOR_STATE/runtime/meetings"
+  rm -rf "$CONDUCTOR_STATE/runtime/meetings" "$CONDUCTOR_STATE/runtime/pm"
   : > "$CONDUCTOR_LOG"
   : > "$FAKE_ZELLIJ_LOG"
   (
@@ -543,8 +560,46 @@ check_contains "conductor: the default next-action text is no action" "$out" "re
 touch "$CONDUCTOR_STATE/conductor.hold"
 out="$(conductor env SQUAD_CONDUCTOR_QUOTA=run \
   SQUAD_CONDUCTOR_HANDOVER="$(handover_with 'do a thing')")"
-check_contains "conductor: the hold file stops it" "$out" "held:"
+check_contains "conductor: the hold file stops it" "$out" "hold: set by hand"
 rm -f "$CONDUCTOR_STATE/conductor.hold"
+
+# A hold whose end time is not a number fails closed: it still stops a start.
+printf '{"reason": "release freeze", "until": "soon"}\n' > "$CONDUCTOR_STATE/conductor.hold"
+out="$(conductor env SQUAD_CONDUCTOR_QUOTA=run \
+  SQUAD_CONDUCTOR_HANDOVER="$(handover_with 'do a thing')")"
+check_contains "conductor: a malformed hold still stops it" "$out" "counts as in force"
+check_absent   "conductor: and starts nothing"              "$(cat "$FAKE_ZELLIJ_LOG")" "new-tab"
+rm -f "$CONDUCTOR_STATE/conductor.hold"
+
+# A hold set with squad.sh carries its reason into the log, is shown by
+# settings, and stops a live session being woken as well as a new one starting.
+(cd "$REPOA" && SQUAD_SETTINGS="$REPOA/.claude/squad.local.md" SQUAD_SCRATCH_ROOT="$CONDUCTOR_STATE" \
+  bash "$SCRIPTS/squad.sh" hold "waiting for the decider" >/dev/null 2>&1)
+out="$(cd "$REPOA" && SQUAD_SETTINGS="$REPOA/.claude/squad.local.md" SQUAD_SCRATCH_ROOT="$CONDUCTOR_STATE" \
+  bash "$SCRIPTS/squad.sh" settings 2>&1)"
+check_contains "hold: settings shows it" "$out" "hold:          waiting for the decider (until released)"
+out="$(conductor env SQUAD_CONDUCTOR_QUOTA=run FAKE_ZELLIJ_TABS="a-person" \
+  SQUAD_CONDUCTOR_HANDOVER="$(handover_with 'do a thing')")"
+check_equal "conductor: a live session under a hold logs one line" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "1"
+check_contains "conductor: and that line is the hold" "$out" "skip    hold: waiting for the decider"
+(cd "$REPOA" && SQUAD_SETTINGS="$REPOA/.claude/squad.local.md" SQUAD_SCRATCH_ROOT="$CONDUCTOR_STATE" \
+  bash "$SCRIPTS/squad.sh" release >/dev/null 2>&1)
+check_absent "hold: release removes it" "$(ls "$CONDUCTOR_STATE")" "conductor.hold"
+
+# A live session the hooks have not reported on yet is never typed into.
+out="$(conductor env SQUAD_CONDUCTOR_QUOTA=run FAKE_ZELLIJ_TABS="a-person" \
+  SQUAD_CONDUCTOR_HANDOVER="$(handover_with 'do a thing')")"
+check_equal "conductor: a live session logs one line" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "1"
+check_absent "conductor: and types nothing" "$(cat "$FAKE_ZELLIJ_LOG")" "paste"
+
+# The one-shot wake for a session the conductor knows nothing about skips, in one line.
+: > "$CONDUCTOR_LOG"
+(cd "$REPOA" && SQUAD_SETTINGS="$REPOA/.claude/squad.local.md" SQUAD_SCRATCH_ROOT="$CONDUCTOR_STATE" \
+  SQUAD_CONDUCTOR_LOG="$CONDUCTOR_LOG" FAKE_ZELLIJ_TABS="a-person" \
+  bash "$SCRIPTS/conductor.sh" --scheduled no-such-session >/dev/null 2>&1)
+out="$(cat "$CONDUCTOR_LOG")"
+check_equal "conductor: a scheduled wake logs one line" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "1"
+check_contains "conductor: and starts nothing" "$out" "skip"
 
 if date -u -d '@0' '+%Y' >/dev/null 2>&1; then
   # A start that left no hand-over behind must not be repeated every ten minutes.
@@ -558,13 +613,13 @@ if date -u -d '@0' '+%Y' >/dev/null 2>&1; then
   printf '%s\n' "$(( $(date -u +%s) - 4000 ))" > "$CONDUCTOR_STATE/conductor.started"
   out="$(conductor env SQUAD_CONDUCTOR_QUOTA=run \
     SQUAD_CONDUCTOR_HANDOVER="$(handover_written 5000)")"
-  check_contains "conductor: the backoff ends after an hour" "$out" '"action": "launched"'
+  check_contains "conductor: the backoff ends after an hour" "$out" '"action": "opened"'
 
   # A hand-over written since the last start clears it at once.
   date -u +%s > "$CONDUCTOR_STATE/conductor.started"
   out="$(conductor env SQUAD_CONDUCTOR_QUOTA=run \
     SQUAD_CONDUCTOR_HANDOVER="$(handover_written -120)")"
-  check_contains "conductor: a newer hand-over clears the backoff" "$out" '"action": "launched"'
+  check_contains "conductor: a newer hand-over clears the backoff" "$out" '"action": "opened"'
   rm -f "$CONDUCTOR_STATE/conductor.started"
 else
   printf 'skip  conductor: restart backoff parsing requires GNU date (Linux runtime target)\n'
@@ -572,11 +627,11 @@ fi
 
 out="$(conductor env SQUAD_CONDUCTOR_QUOTA=run \
   SQUAD_CONDUCTOR_HANDOVER="$(handover_with 'do a thing')")"
-check_contains "conductor: otherwise it starts a session" "$out" '"action": "launched"'
-check_contains "conductor: selects PM model" "$out" '"model": "fable"'
+check_contains "conductor: otherwise it starts a session" "$out" '"action": "opened"'
+check_contains "conductor: selects PM model" "$(cat "$CONDUCTOR_STATE/runtime/pm/single.json")" '"model": "fable"'
 zlog="$(cat "$FAKE_ZELLIJ_LOG")"
-check_contains "conductor: it opens a tab of that name"   "$zlog" "new-tab --name squad-"
-check_contains "conductor: running the harness command"   "$zlog" "meeting.py _run"
+check_contains "conductor: it opens a tab of that name"   "$zlog" "new-tab --name a-person"
+check_contains "conductor: running the harness command"   "$zlog" "pm_sessions.py _run single"
 check_absent   "conductor: and never kills anything"      "$zlog" "action close-tab"
 
 # --- 7d. the sprint sets both board fields ----------------------------------
