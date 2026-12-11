@@ -69,8 +69,8 @@ and the session start and `squad doctor` each say once which keys are ignored.
 3. Rename `board_status_time` to `status_time` and `board_quiet_days` to
    `quiet_days`. The old names are read for this release only, and both are
    used with `pm_sessions: two`.
-4. For labelled reports, set `pm_sessions: two`. You then talk to a management
-   session whose every message opens with DECISION, WARNING, DONE, STATUS or
+4. For labelled reports, use `pm_sessions: two`, the default from 0.10.0.
+   You then talk to a management session whose every message opens with DECISION, WARNING, DONE, STATUS or
    ANSWER, and the work runs in the other tab. The rule lives in that session's
    role file, so nothing is hidden and a slip shows. With one session there are
    no labels and no end-of-day or quiet-days STATUS ask any more;
@@ -79,12 +79,19 @@ and the session start and `squad doctor` each say once which keys are ignored.
    read. Housekeeping removes the folder 30 days after its last write; delete it
    sooner if you do not need it.
 
-Rollback: reinstall 0.9.1 from its tag and put `board_chat: on` back.
+Rollback: 0.9.0 and 0.9.1 were never tagged, so board chat was only ever
+installed from main. To return to it, check out commit `a819091` (main at
+0.9.1) in your clone, run the installer from it and put `board_chat: on` back.
 
 ## Move from one conversation to two
 
 Claude Code only. You already talk to a Project Manager, perhaps started by hand
 in a tab, and want the two conversations: management, which you talk to, and work.
+
+From 0.10.0 two conversations are the default: a settings file with no
+`pm_sessions` line gets them at the next `squad start`, so step 1 is already
+done. To keep one conversation instead, write `pm_sessions: one` in
+`.claude/squad.local.md` before you update.
 
 1. Set `pm_sessions: two` in `.claude/squad.local.md`. When that file is tracked
    in git, this edit is unsaved work on main: save it the way the project saves

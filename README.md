@@ -141,10 +141,9 @@ Then, in the repository you want the team to work on:
 
 1. Start `claude` and type `/squad:init`. Answer its questions: the repository,
    the board, who decides, the models and the quota. When it asks how many
-   Project Manager conversations you want, answer two: one you talk to, one
-   that runs the work. *Next release:* two
-   becomes the default then; until that release, `/squad:init` writes one
-   unless you ask.
+   Project Manager conversations you want, keep the default, two: one you
+   talk to, one that runs the work. Answer one if you prefer a single chat
+   (`pm_sessions: one`).
 2. Give Squad a usage reading: add the bundled `usage-statusline` command as
    your Claude Code status line (step 4 of the first hour shows the settings).
    Until it writes a reading, Squad plans with you but starts no piece. Set

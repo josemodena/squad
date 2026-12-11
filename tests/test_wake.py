@@ -1556,6 +1556,17 @@ class TheManagementSessionIsNeverWoken(Fixture):
         self.assertIsNone(self.record().get('role'))
         self.assertTrue(self.tick().startswith('wake\t'))
 
+    def test_the_work_session_is_the_default_role_to_wake(self):
+        # pm_sessions left out means two conversations: the work session's record names the zellij session.
+        self.role_record('work')
+        directory = self.scratch / 'runtime/pm'
+        data = json.loads((directory / 'work.json').read_text())
+        data['zellij_session'] = 'from-work-record'
+        (directory / 'work.json').write_text(json.dumps(data))
+        config = {'scratch_root': str(self.scratch), 'conductor_session': 'sample'}
+        self.assertEqual(wake.work_session(config), 'from-work-record')
+        self.assertEqual(wake.work_session({**config, 'pm_sessions': 'one'}), 'sample')
+
     def test_the_work_session_is_still_woken(self):
         self.role_record('work')
         self.idle_role('work', minutes_ago=200, launch='launch-1')

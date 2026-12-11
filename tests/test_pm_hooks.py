@@ -167,11 +167,11 @@ class ByHand(Hooks):
         self.assertNotIn('Started by hand', self.session_hook('session-start.sh', payload, **self.zellij_env(120)))
         # With two sessions the launcher names the tabs: nothing is renamed by hand.
         self.assertEqual(self.renames(), [])
-        self.write_settings()
+        self.write_settings(pm_sessions='one')
         self.assertNotIn('Started by hand', self.session_hook('session-start.sh', payload, **self.zellij_env(106)))
 
     def test_hand_started_rename_targets_own_tab_id(self):
-        self.write_settings()  # pm_sessions: one, as an existing project
+        self.write_settings(pm_sessions='one')  # as an existing project
         self.add_tab('Tab #2', 20)
         state = self.zstate()
         state['sessions']['claude']['clients'] = [{'id': 1, 'pane': 0}]  # the Decider looks at tab 0
@@ -181,7 +181,7 @@ class ByHand(Hooks):
         self.assertEqual(self.renames(), [['rename-tab', '--tab-id', '20', 'lead']])
 
     def test_undo_rename_targets_own_tab_id(self):
-        self.write_settings()
+        self.write_settings(pm_sessions='one')
         self.add_tab('lead', 20)
         self.session_hook('session-end.sh', {'session_id': 'x'}, **self.zellij_env(120))
         self.assertEqual(self.renames(), [['undo-rename-tab', '--tab-id', '20']])
@@ -195,7 +195,7 @@ class ByHand(Hooks):
                                 **self.zellij_env(105))
         self.assertIn('Squad: work session', out)
         self.session_hook('session-end.sh', {'session_id': sid}, role='work', **self.zellij_env(105))
-        self.write_settings()
+        self.write_settings(pm_sessions='one')
         self.session_hook('session-start.sh', {'session_id': sid}, role='single', launch='x', **self.zellij_env(105))
         self.assertEqual(self.renames(), [])
 
@@ -205,7 +205,7 @@ class ByHand(Hooks):
         """A client looks at tab decider-tab; a session starting in another tab renames only that tab."""
         session = 'squad-test-%d' % os.getpid()
         out = self.base / 'hook.txt'
-        self.write_settings()
+        self.write_settings(pm_sessions='one')
         env = dict(os.environ, PATH=str(Path(REAL_ZELLIJ).parent) + ':/usr/bin:/bin', TERM='xterm-256color',
                    SHELL='/bin/bash')
         env.pop('ZELLIJ', None)
@@ -403,7 +403,7 @@ class UnsavedWork(Hooks):
         self.assertIn('path(s) are unsaved on', self.warning('work'))
 
     def test_single_session_and_an_ordinary_one_are_warned_as_before(self):
-        self.write_settings()
+        self.write_settings(pm_sessions='one')
         self.put_record('single', launch_id='one-launch', session_id='88888888-8888-4888-8888-888888888888')
         self.assertIn('path(s) are unsaved on',
                       self.warning('single', sid='88888888-8888-4888-8888-888888888888', launch='one-launch'))

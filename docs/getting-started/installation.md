@@ -25,10 +25,11 @@ one source deliberately, then rerun installation.
 ## Install a fixed release
 
 The default clone follows main. For a fixed version, choose a tag from
-[GitHub Releases](https://github.com/josemodena/squad/releases) and use:
+[GitHub Releases](https://github.com/josemodena/squad/releases). This page
+describes 0.10.0, whose tag is `v0.10.0`:
 
 ```bash
-git clone --branch v0.9.1 --depth 1 https://github.com/josemodena/squad.git
+git clone --branch v0.10.0 --depth 1 https://github.com/josemodena/squad.git
 cd squad
 ./install.sh codex                  # or claude-code
 ```

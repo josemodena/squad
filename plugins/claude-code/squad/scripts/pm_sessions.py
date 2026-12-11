@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Open the Project Manager's conversations in named zellij tabs (Claude Code only).
 
-`pm_sessions: one` (the default) opens the Project Manager alone, as `single`, in
-`conductor_tab`. `pm_sessions: two` opens a work session there and a management
-session, the one the Decider talks to, in `management_tab`. Each role keeps one
+`pm_sessions: two` (the default) opens a work session in `conductor_tab` and a
+management session, the one the Decider talks to, in `management_tab`.
+`pm_sessions: one` opens the Project Manager alone, as `single`, in
+`conductor_tab`. Each role keeps one
 record, `<runtime>/pm/<role>.json`; a role is live while the process the record
 names runs, whatever its tab is called. See docs/reference/configuration.md.
 
@@ -67,7 +68,7 @@ def pm_dir(config):
 
 
 def mode(config):
-    value = str(config.get('pm_sessions') or 'one').strip().lower()
+    value = str(config.get('pm_sessions') or 'two').strip().lower()
     if value not in ('one', 'two'):
         raise ValueError('pm_sessions must be one or two, not ' + value)
     return value

@@ -117,6 +117,7 @@ clerk_model: claude-haiku-5[1m]
 quota_daily_percent: 20
 quota_weekly_cap_percent: 60
 sprint_hour_utc: 9
+pm_sessions: one
 tracks: [Alpha, "Beta Gamma"]
 owners:
   - A Person

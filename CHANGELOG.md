@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 — 2026-12-11
+
+0.9.0 and 0.9.1 were never tagged or published as releases. Their entries
+below stay as they were written, and everything in them ships in 0.10.0, the
+first release after 0.8.0.
+
+Claude Code, two conversations by default:
+
+- `pm_sessions` now defaults to `two`: `squad start` opens a work session and a
+  management session, the one the Decider talks to. A settings file with no
+  `pm_sessions` line gets two conversations at its next start; write
+  `pm_sessions: one` to keep a single Project Manager. `/squad:init` writes
+  `two` unless the Decider asks for one, and the conductor looks for the work
+  session's record when the setting is left out.
+- The installation guide pins `v0.10.0`, and the 0.9.0 and 0.9.1 release notes
+  no longer link to tags that do not exist.
 
 Claude Code, sessions without the account's connectors:
 
@@ -255,7 +270,7 @@ Claude Code, board chat retired:
 - The unsaved-work warning at the end of a turn is always shown again.
 - Housekeeping removes the old `<scratch_root>/board-chat/` folder 30 days after
   its last write.
-- `/squad:init` writes `pm_sessions: one` and leaves the board chat keys out.
+- `/squad:init` leaves the board chat keys out.
 - See [migration](docs/guides/migration.md#board-chat-retired).
 
 ## 0.9.1 — 2026-12-04

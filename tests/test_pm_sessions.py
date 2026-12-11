@@ -229,6 +229,22 @@ class Fixture(unittest.TestCase):
         return pm.start(self.config(), **kwargs)
 
 
+class DefaultMode(Fixture):
+    """pm_sessions: two conversations when the setting is left out; one stays available."""
+    settings_values = {'pm_sessions': None}
+
+    def test_left_out_means_two(self):
+        self.assertEqual(pm.mode(self.config()), 'two')
+        plan = self.start(dry_run=True)
+        self.assertEqual(sorted(role['role'] for role in plan['roles']), ['management', 'work'])
+
+    def test_one_keeps_the_single_session(self):
+        self.write_settings(pm_sessions='one')
+        self.assertEqual(pm.mode(self.config()), 'one')
+        plan = self.start(dry_run=True)
+        self.assertEqual([role['role'] for role in plan['roles']], ['single'])
+
+
 class Argv(Fixture):
     def test_argv_management_first_start(self):
         self.start()
@@ -386,7 +402,7 @@ class RemoteControlAndPush(Fixture):
         self.assertIs(plan['management_settings']['remoteControlAtStartup'], False)
 
     def test_the_single_session_gets_both_off_too(self):
-        self.write_settings(pm_remote_control='off', pm_push='off')
+        self.write_settings(pm_sessions='one', pm_remote_control='off', pm_push='off')
         self.start()
         argv = pm.argv(self.record('single'))
         self.assertNotIn('--remote-control', argv)
@@ -494,7 +510,7 @@ class Connectors(Fixture):
     def test_the_single_session_follows_the_work_session(self):
         for value in ('work-off', 'off'):
             with self.subTest(value):
-                self.write_settings(pm_connectors=value)
+                self.write_settings(pm_sessions='one', pm_connectors=value)
                 self.start()
                 seen = self.launched()
                 self.assertEqual(list(seen), ['single'])
@@ -910,7 +926,7 @@ class Reconcile(Fixture):
 
     def test_dead_record_never_closes_a_tab_that_is_not_its_own(self):
         # One mode: a dead single record for tab 1; tab 7 of the same name is someone else's.
-        self.write_settings()
+        self.write_settings(pm_sessions='one')
         self.put_record('single', tab_id=1, session_id='22222222-2222-4222-8222-222222222222')
         self.add_tab('lead', 7)
         with self.assertRaisesRegex(ValueError, 'squad start --repair'):
@@ -928,7 +944,7 @@ class Reconcile(Fixture):
 
     def test_resurrected_session_matches_the_dead_record_by_name(self):
         # Restored tabs get new ids, so after a resurrection the name is the only link.
-        self.write_settings()
+        self.write_settings(pm_sessions='one')
         state = self.zstate()
         state['sessions']['claude'] = {'exited': True, 'clients': [], 'tabs': [{'id': 7, 'name': 'lead', 'pane': 107}]}
         self.zstate(state)
@@ -1131,7 +1147,7 @@ class Legacy(Fixture):
         self.assertFalse(self.record('management')['resume'])
 
     def test_hand_started_single_session_named_plainly(self):
-        self.write_settings()
+        self.write_settings(pm_sessions='one')
         self.add_tab('lead', 7)
         self.activity(107, '44444444-4444-4444-8444-444444444444')
         with self.assertRaisesRegex(ValueError, 'did not start.*carries on as the Project Manager session'):
@@ -1152,7 +1168,7 @@ class Legacy(Fixture):
 
     def test_hand_started_pm_without_harness_pid_needs_repair(self):
         # One mode; a PM in conductor_tab with no activity record of a live harness.
-        self.write_settings()
+        self.write_settings(pm_sessions='one')
         self.add_tab('lead', 7)
         for _ in range(2):
             with self.assertRaisesRegex(ValueError, 'Type /exit in tab lead.*squad start --repair'):
@@ -1350,7 +1366,7 @@ class FailClosed(Fixture):
         self.assertEqual(sorted(t['name'] for t in self.tabs()), ['Tab #1', 'board', 'gone', 'lead', 'notes'])
 
     def test_one_session_does_not_look_in_other_tabs(self):
-        self.write_settings()
+        self.write_settings(pm_sessions='one')
         self.add_tab('notes', 9)
         self.activity(109, '77777777-7777-4777-8777-777777777777', role=None)
         self.start()
@@ -1380,7 +1396,7 @@ class FailClosed(Fixture):
         self.assertFalse((self.directory() / 'adopt.json').exists())
 
     def test_a_child_of_our_own_live_session_is_ours(self):
-        self.write_settings()
+        self.write_settings(pm_sessions='one')
         self.add_tab('lead', 7)
         self.put_record('single', tab_id=7, session_id='22222222-2222-4222-8222-222222222222', **self.live())
         child = subprocess.Popen(['sleep', '300'])
@@ -1391,7 +1407,7 @@ class FailClosed(Fixture):
         self.assertEqual([r['action'] for r in result['roles']], ['kept'])
 
     def test_a_process_that_is_not_ours_in_our_live_tab_is_refused(self):
-        self.write_settings()
+        self.write_settings(pm_sessions='one')
         self.add_tab('lead', 7)
         self.put_record('single', tab_id=7, session_id='22222222-2222-4222-8222-222222222222', **self.live())
         self.activity(107, '55555555-5555-4555-8555-555555555555', harness_pid=os.getppid(),
@@ -1457,9 +1473,9 @@ class FailClosed(Fixture):
 
 
 class OneSession(Fixture):
-    settings_values = {}
+    settings_values = {'pm_sessions': 'one'}
 
-    def test_default_is_one_session(self):
+    def test_one_is_a_single_session(self):
         result = self.start()
         self.assertEqual(result['mode'], 'one')
         self.assertEqual([r['role'] for r in result['roles']], ['single'])
@@ -1598,7 +1614,7 @@ class SessionHooks(Fixture):
         self.run_hook('session-end.sh', 'single')
         self.assertFalse(any('undo-rename-tab' in c for c in self.calls()))
         # A session that is no role still names its own tab with one session, as before.
-        self.write_settings()
+        self.write_settings(pm_sessions='one')
         self.run_hook('session-start.sh', None)
         self.assertTrue(any('rename-tab' in c for c in self.calls()))
         self.run_hook('session-end.sh', None)
@@ -1617,7 +1633,7 @@ class DryRun(Fixture):
             self.assertIn('CLAUDECODE', role['env']['unset'])
         self.assertEqual(self.calls(), [])
         self.assertFalse(self.directory().exists())
-        self.write_settings()
+        self.write_settings(pm_sessions='one')
         plan = self.start(dry_run=True)
         self.assertEqual([r['role'] for r in plan['roles']], ['single'])
 
