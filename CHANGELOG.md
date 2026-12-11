@@ -13,7 +13,11 @@ Claude Code, two conversations by default:
   `pm_sessions` line gets two conversations at its next start; write
   `pm_sessions: one` to keep a single Project Manager. `/squad:init` writes
   `two` unless the Decider asks for one, and the conductor looks for the work
-  session's record when the setting is left out.
+  session's record when the setting is left out. While the line is missing,
+  `squad start` prints a NOTE at every start saying two is the default and how
+  to keep one. The relay between the two conversations passed the end-to-end
+  check on the default Project Manager model and failed on the smallest model:
+  if `project_manager_model` is a small model, keep `pm_sessions: one`.
 - The installation guide pins `v0.10.0`, and the 0.9.0 and 0.9.1 release notes
   no longer link to tags that do not exist.
 

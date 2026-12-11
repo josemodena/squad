@@ -244,6 +244,31 @@ class DefaultMode(Fixture):
         plan = self.start(dry_run=True)
         self.assertEqual([role['role'] for role in plan['roles']], ['single'])
 
+    def started_notes(self):
+        err = io.StringIO()
+        with patch('sys.stderr', err):
+            result = self.start()
+        return err.getvalue(), result['notes']
+
+    def test_a_missing_line_is_named_at_every_start(self):
+        for _ in range(2):
+            err, notes = self.started_notes()
+            self.assertIn('NOTE two conversations', err)
+            self.assertIn('write pm_sessions: one in .claude/squad.local.md to keep one', err)
+            self.assertTrue([n for n in notes if n.startswith('two conversations')], notes)
+
+    def assert_silent_with(self, value):
+        self.write_settings(pm_sessions=value)
+        err, notes = self.started_notes()
+        self.assertNotIn('two conversations', err)
+        self.assertFalse([n for n in notes if n.startswith('two conversations')], notes)
+
+    def test_one_silences_the_note(self):
+        self.assert_silent_with('one')
+
+    def test_two_silences_the_note(self):
+        self.assert_silent_with('two')
+
 
 class Argv(Fixture):
     def test_argv_management_first_start(self):

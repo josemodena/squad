@@ -865,7 +865,9 @@ def start(config, role='both', topic='delivery', background=False, repair=False,
     if dry_run:
         return dry_plan(config, roles, session, topic)
     preflight(config)
-    notes = []
+    notes = [n for n in [default_notice(config)] if n]
+    for note in notes:
+        print('NOTE ' + note, file=sys.stderr, flush=True)
     brought = ensure_session(session)
     directory = pm_dir(config)
     result = {'action': 'start', 'mode': mode(config), 'zellij_session': session, 'session': brought,
@@ -1287,6 +1289,16 @@ def retired_notice(config):
             'set pm_sessions: two for a management session that reports to you in labelled messages.'
             % (' and '.join(found), '/'.join(Path(config.get('settings_file') or 'squad.local.md').parts[-2:]),
                'is' if len(found) == 1 else 'are', 'it' if len(found) == 1 else 'them'))
+
+
+def default_notice(config):
+    """One line while the settings file has no pm_sessions line, or ''. No state: it shows at every start until
+    the line is written, with either value."""
+    if 'pm_sessions' in file_keys(config):
+        return ''
+    return ('two conversations: pm_sessions is not set and two is the default from 0.10.0, so you talk to a '
+            'management session while a work session runs the agents in another tab; '
+            'write pm_sessions: one in .claude/squad.local.md to keep one')
 
 
 def renamed_notes(config):
