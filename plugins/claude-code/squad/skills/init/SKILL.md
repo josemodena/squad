@@ -55,11 +55,12 @@ questions, in order:
     `.squad/harness-version` and `.squad/harness-watchlist`, create both, and
     seed the watch list with what this project cares about. Leave them empty
     when the project does not want the review.
-13. **The Project Manager's sessions**: `pm_sessions: one` is the Project
-    Manager alone, in one tab. `two` adds a management session the Decider
-    talks to, which reports in the labelled messages of the
+13. **The Project Manager's sessions**: `pm_sessions: two`, the default,
+    adds a management session the Decider talks to, which reports in the
+    labelled messages of the
     [management role](../../docs/roles/pm-management.md) while the work runs
-    in the other tab. Write `one` unless the Decider asks for two. When the
+    in the other tab. `one` is the Project Manager alone, in one tab. Write
+    `two` unless the Decider asks for one. When the
     project already has a settings file, keep its value.
 
 ### 3. Write the settings file

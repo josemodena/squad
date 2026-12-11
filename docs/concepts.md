@@ -27,8 +27,8 @@ at risk), DONE (users can do something new), STATUS (where things stand) and
 ANSWER (a reply to you). The **work session** in the other tab runs the agents,
 reviews and merges, and you never have to read it. The two pass messages
 through a tracked relay, so a message that does not arrive is resent and, if
-it matters, raised as an alert on GitHub. *Next release:* this becomes the
-default then; until that release, set `pm_sessions: two`.
+it matters, raised as an alert on GitHub. This is the default; set
+`pm_sessions: one` to keep a single conversation.
 [Talking to the Project Manager](guides/conversations.md).
 
 ## The board

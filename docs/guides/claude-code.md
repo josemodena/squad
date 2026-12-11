@@ -5,9 +5,9 @@ Install with `claude plugin marketplace add josemodena/squad` and
 Settings live in `.claude/squad.local.md`; `/squad:init` configures the project.
 
 Run `squad start` to open or resume the Project Manager (Fable at high effort
-by default). With `pm_sessions: two` it opens two conversations: a management
-session you talk to, which reports in labelled messages, and a work session
-that runs the agents. Planning and retrospectives happen in the management
+by default). By default (`pm_sessions: two`) it opens two conversations: a
+management session you talk to, which reports in labelled messages, and a work
+session that runs the agents; `pm_sessions: one` keeps a single conversation. Planning and retrospectives happen in the management
 session. See [talking to the Project Manager](conversations.md).
 
 The Project Manager uses native subagents and background completion notifications.

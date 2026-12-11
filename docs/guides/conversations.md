@@ -5,9 +5,9 @@ zellij tab. You talk to one. The other does the work. This page explains how
 they split the job, what the labels mean and how to start, stop and recover
 them. On Codex there is one conversation; see [Squad on Codex](codex.md).
 
-*Next release:* two conversations become the default then; until that release,
-set `pm_sessions: two` in `.claude/squad.local.md` (`/squad:init` writes `one`
-unless you ask for two).
+Two conversations are the default (`pm_sessions: two`). To keep one, set
+`pm_sessions: one` in `.claude/squad.local.md`; see
+[one conversation instead of two](#one-conversation-instead-of-two).
 
 ## The two conversations
 

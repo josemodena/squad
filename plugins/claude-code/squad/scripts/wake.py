@@ -1000,7 +1000,7 @@ def screen_name(config, record):
 
 def work_session(config):
     """The zellij session the work (or single) role runs in, from its record; else conductor_session."""
-    role = 'work' if str(config.get('pm_sessions') or '').strip().lower() == 'two' else 'single'
+    role = 'single' if str(config.get('pm_sessions') or 'two').strip().lower() == 'one' else 'work'
     return (pm_record(config, role) or {}).get('zellij_session') or conductor_session(config)
 
 

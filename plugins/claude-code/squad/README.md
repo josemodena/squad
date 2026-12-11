@@ -5,7 +5,7 @@ durable job records and independent review. This directory is a self-contained
 Claude Code plugin; it does not need the Codex plugin.
 
 Start in your project with `/squad:init`, then run `squad start`. With
-`pm_sessions: two` you talk to a management session that reports in labelled
+`pm_sessions: two`, the default, you talk to a management session that reports in labelled
 messages (DECISION, WARNING, DONE, STATUS, ANSWER) while a work session runs the
 agents in another zellij tab; with `one`, a single PM does both. The launcher
 selects the configured PM model and effort; loading a skill alone cannot do that.

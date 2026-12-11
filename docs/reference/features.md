@@ -24,7 +24,7 @@ necessary for a particular harness/account combination.
 | Planning, sprint review, forecasts and retrospectives | Shared role workflow | Shared role workflow |
 | Owned blockers and continuation | Visible user requests, PM repairs, guarded claims | Visible user requests, PM repairs, guarded claims |
 | Direct Project Manager conversations | Main Zellij session; explicit model/effort | Main Zellij session; explicit model/effort |
-| A management session you talk to, reporting in labelled messages while the work runs in another | No | `pm_sessions: two` ([two conversations](../guides/conversations.md)); the default from the next release, opt-in until then |
+| A management session you talk to, reporting in labelled messages while the work runs in another | No | `pm_sessions: two` ([two conversations](../guides/conversations.md)); the default, `pm_sessions: one` for a single conversation |
 | Conditional architecture and separate design review | Shared role workflow | Shared role workflow |
 | Test-driven engineering and separate code review | Shared role workflow | Shared role workflow |
 | Parallel native subagents | Yes; within harness limits | Yes; within harness limits |

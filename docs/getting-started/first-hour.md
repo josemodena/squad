@@ -138,12 +138,11 @@ ready, among others:
   subscription's weekly reset;
 - the quota: the share of your weekly limit to spend per day, and a cap for
   the week (see the defaults below);
-- whether you want one Project Manager conversation or two. Answer **two**:
-  one you talk to, which writes only labelled messages, and one that runs the
-  work. With one, you talk to the same chat that runs the agents.
-
-*Next release:* two conversations become the default then; until that release,
-answer two here or set `pm_sessions: two` in `.claude/squad.local.md`.
+- whether you want one Project Manager conversation or two. Keep the
+  default, **two**: one you talk to, which writes only labelled messages, and
+  one that runs the work. With one, you talk to the same chat that runs the
+  agents; answer one, or set `pm_sessions: one` in `.claude/squad.local.md`
+  later, to keep a single conversation.
 
 It then writes `.claude/squad.local.md` and creates, on GitHub, the labels, the
 board fields and columns (Backlog, This sprint, In progress, In review, Blocked,
